@@ -295,6 +295,43 @@ impl Api {
     }
 }
 
+impl Api {
+    /// A User preference (`bookmarks`, `filters`): a JSON array shared by all the User's clients.
+    ///
+    /// # Errors
+    /// [`Unauthorized`] or network errors.
+    pub fn pref(&self, key: &str) -> anyhow::Result<serde_json::Value> {
+        let r = self
+            .agent
+            .get(&format!("{}/api/v1/prefs/{key}", self.base))
+            .header("Authorization", &format!("Bearer {}", self.token))
+            .call()?;
+        match r.status().as_u16() {
+            200 => Ok(serde_json::from_str(&text_unbounded(r))?),
+            401 => Err(Unauthorized.into()),
+            s => anyhow::bail!("loading {key} failed: HTTP {s}"),
+        }
+    }
+
+    /// Replaces a User preference.
+    ///
+    /// # Errors
+    /// [`Unauthorized`] or network errors.
+    pub fn set_pref(&self, key: &str, value: &serde_json::Value) -> anyhow::Result<()> {
+        let r = self
+            .agent
+            .put(&format!("{}/api/v1/prefs/{key}", self.base))
+            .header("Authorization", &format!("Bearer {}", self.token))
+            .header("Content-Type", "application/json")
+            .send(value.to_string())?;
+        match r.status().as_u16() {
+            204 | 200 => Ok(()),
+            401 => Err(Unauthorized.into()),
+            s => anyhow::bail!("saving {key} failed: HTTP {s}"),
+        }
+    }
+}
+
 /// A Live Thumbnail answer.
 pub enum Thumb {
     /// WebP bytes.

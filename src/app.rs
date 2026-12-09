@@ -12,6 +12,7 @@ use crate::columns::{self, Col};
 use crate::config::Config;
 use crate::format;
 use crate::locations::Locations;
+use crate::prefs::Prefs;
 use crate::sources::SourcesWindow;
 use crate::thumbs::Thumbs;
 use crate::worker::{self, Request, Response};
@@ -20,18 +21,6 @@ use crate::worker::{self, Request, Response};
 const PAGE: u64 = 500;
 /// Pause after the last keystroke before searching.
 const TYPING: Duration = Duration::from_millis(80);
-
-/// Quick Filters, like the Everything app's (macros of findex Query Syntax).
-const FILTERS: &[(&str, &str)] = &[
-    ("Everything", ""),
-    ("Audio", "audio:"),
-    ("Compressed", "zip:"),
-    ("Document", "doc:"),
-    ("Executable", "exe:"),
-    ("Folder", "folder:"),
-    ("Image", "image:"),
-    ("Video", "video:"),
-];
 
 /// A new API Token, or why the login failed.
 type LoginResult = Result<String, String>;
@@ -47,12 +36,13 @@ enum Screen {
     Search(Box<Search>),
 }
 
-struct Search {
-    api: Api,
+pub(crate) struct Search {
+    pub(crate) api: Api,
     tx: mpsc::Sender<Request>,
     rx: mpsc::Receiver<Response>,
-    query: String,
-    filter: usize,
+    pub(crate) query: String,
+    /// The sidebar Filter's Query fragment ("" for Everything).
+    pub(crate) filter: String,
     sort: Sort,
     desc: bool,
     generation: u64,
@@ -71,7 +61,8 @@ struct Search {
     view: View,
     sources: SourcesWindow,
     thumbs: Thumbs,
-    locations: Locations,
+    pub(crate) locations: Locations,
+    pub(crate) prefs: Prefs,
 }
 
 /// Window state that isn't search data.
@@ -147,12 +138,13 @@ impl Search {
         let (tx, rx) = worker::start(api.clone(), move || repaint.request_repaint());
         let thumbs = Thumbs::new(&api, ctx);
         let locations = Locations::new(&api, ctx);
+        let prefs = Prefs::new(&api, ctx);
         let mut s = Self {
             api,
             tx,
             rx,
             query: String::new(),
-            filter: 0,
+            filter: String::new(),
             sort: Sort::Name,
             desc: false,
             generation: 0,
@@ -175,6 +167,7 @@ impl Search {
             sources: SourcesWindow::new(),
             thumbs,
             locations,
+            prefs,
         };
         s.search_now();
         s
@@ -183,7 +176,7 @@ impl Search {
     fn full_query(&self) -> String {
         format!(
             "{} {} {}",
-            FILTERS[self.filter].1,
+            self.filter,
             self.locations.active,
             self.query.trim()
         )
@@ -191,7 +184,7 @@ impl Search {
         .to_owned()
     }
 
-    fn search_now(&mut self) {
+    pub(crate) fn search_now(&mut self) {
         self.thumbs.clear_queue();
         self.generation += 1;
         self.pending = None;
@@ -526,7 +519,7 @@ impl App {
         let mut columns_changed = false;
         let logout = top_bar(ui, s);
         status_bar(ui, s);
-        filter_sidebar(ui, s);
+        crate::sidebar::show(ui, s);
         s.thumbs.receive(ctx);
         egui::CentralPanel::default().show(ui, |ui| {
             if s.view.grid {
@@ -572,7 +565,7 @@ fn top_bar(ui: &mut egui::Ui, s: &mut Search) -> bool {
                 .on_hover_text("Back to search");
             if home.clicked() {
                 s.query.clear();
-                s.filter = 0;
+                s.filter.clear();
                 s.locations.active.clear();
                 s.view.focus_query = true;
                 s.search_now();
@@ -615,28 +608,6 @@ fn top_bar(ui: &mut egui::Ui, s: &mut Search) -> bool {
         ui.add_space(6.0);
     });
     logout
-}
-
-/// Quick Filters, like the Everything app's Filters pane.
-fn filter_sidebar(ui: &mut egui::Ui, s: &mut Search) {
-    egui::Panel::left("filters")
-        .resizable(false)
-        .exact_size(170.0)
-        .show(ui, |ui| {
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                ui.add_space(6.0);
-                ui.label(RichText::new("FILTERS").small().weak());
-                for (i, (label, _)) in FILTERS.iter().enumerate() {
-                    if ui.selectable_label(s.filter == i, *label).clicked() && s.filter != i {
-                        s.filter = i;
-                        s.search_now();
-                    }
-                }
-                if s.locations.ui(ui) {
-                    s.search_now();
-                }
-            });
-        });
 }
 
 /// Counts like the Everything app's status bar, the selection, total size. Each part gets a

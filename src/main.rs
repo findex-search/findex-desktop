@@ -14,6 +14,8 @@ mod config;
 mod format;
 mod help;
 mod locations;
+mod prefs;
+mod sidebar;
 mod sources;
 mod thumbs;
 mod worker;
