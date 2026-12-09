@@ -43,33 +43,45 @@ impl SourcesWindow {
         }
         let mut open = self.open;
         let mut refresh = false;
-        egui::Window::new("Sources")
-            .open(&mut open)
-            .default_size([760.0, 520.0])
-            .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    if ui.button("Refresh").clicked() {
-                        refresh = true;
-                    }
-                    if self.rx.is_some() {
-                        ui.spinner();
-                    }
-                });
-                ui.separator();
-                egui::ScrollArea::vertical().show(ui, |ui| match &self.data {
-                    None => {
-                        ui.label("Loading…");
-                    }
-                    Some(Err(e)) => {
-                        ui.colored_label(Color32::from_rgb(0xdc, 0x26, 0x26), e);
-                    }
-                    Some(Ok(s)) => {
-                        for d in &s.devices {
-                            device(ui, d, s.admin);
+        // A real OS window of its own (falls back to an embedded one where
+        // the backend can't open more windows).
+        ctx.show_viewport_immediate(
+            egui::ViewportId::from_hash_of("findex-sources"),
+            egui::ViewportBuilder::default()
+                .with_title("findex – Sources")
+                .with_inner_size([760.0, 560.0])
+                .with_min_inner_size([420.0, 240.0]),
+            |ui, _class| {
+                if ui.input(|i| i.viewport().close_requested() || i.key_pressed(egui::Key::Escape))
+                {
+                    open = false;
+                }
+                egui::CentralPanel::default().show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        if ui.button("Refresh").clicked() {
+                            refresh = true;
                         }
-                    }
+                        if self.rx.is_some() {
+                            ui.spinner();
+                        }
+                    });
+                    ui.separator();
+                    egui::ScrollArea::vertical().show(ui, |ui| match &self.data {
+                        None => {
+                            ui.label("Loading…");
+                        }
+                        Some(Err(e)) => {
+                            ui.colored_label(Color32::from_rgb(0xdc, 0x26, 0x26), e);
+                        }
+                        Some(Ok(s)) => {
+                            for d in &s.devices {
+                                device(ui, d, s.admin);
+                            }
+                        }
+                    });
                 });
-            });
+            },
+        );
         self.open = open;
         if refresh {
             self.show_fresh(api, ctx);
@@ -124,6 +136,9 @@ fn device(ui: &mut egui::Ui, d: &SourceDevice, admin: bool) {
                 .weak(),
             );
         });
+        if let Some((total, free)) = device_totals(d) {
+            capacity_bar(ui, total, free, 320.0, " across all disks");
+        }
         for v in &d.volumes {
             ui.add_space(4.0);
             let label = if v.index_roots.is_empty() {
@@ -158,27 +173,51 @@ fn device(ui: &mut egui::Ui, d: &SourceDevice, admin: bool) {
     ui.add_space(6.0);
 }
 
+/// Sum of capacity and free space over a Device's disks, each disk counted
+/// once even when several Volumes sit on it.
+fn device_totals(d: &SourceDevice) -> Option<(u64, u64)> {
+    let mut seen = std::collections::HashSet::new();
+    let (mut total, mut free) = (0u64, 0u64);
+    for v in &d.volumes {
+        let Some(disk) = &v.disk else { continue };
+        let (Some(t), Some(f)) = (disk.total_bytes, disk.free_bytes) else {
+            continue;
+        };
+        let key = disk.device.clone().unwrap_or_else(|| v.mount_point.clone());
+        if t > 0 && seen.insert(key) {
+            total += t;
+            free += f.min(t);
+        }
+    }
+    (total > 0).then_some((total, free))
+}
+
+fn capacity_bar(ui: &mut egui::Ui, total: u64, free: u64, width: f32, suffix: &str) {
+    #[allow(clippy::cast_precision_loss, reason = "display only")]
+    let used = total.saturating_sub(free) as f32 / total as f32;
+    ui.horizontal(|ui| {
+        let bar = egui::ProgressBar::new(used)
+            .desired_width(width)
+            .fill(if used >= 0.9 {
+                Color32::from_rgb(0xdc, 0x26, 0x26)
+            } else {
+                Color32::from_rgb(0x25, 0x63, 0xeb)
+            });
+        ui.add(bar);
+        ui.label(format!(
+            "{} used · {} free of {}{suffix}",
+            format::size_u64(total.saturating_sub(free)),
+            format::size_u64(free),
+            format::size_u64(total)
+        ));
+    });
+}
+
 fn disk_view(ui: &mut egui::Ui, d: &Disk) {
     if let (Some(total), Some(free)) = (d.total_bytes, d.free_bytes)
         && total > 0
     {
-        #[allow(clippy::cast_precision_loss, reason = "display only")]
-        let used = (total - free) as f32 / total as f32;
-        ui.horizontal(|ui| {
-            let bar = egui::ProgressBar::new(used)
-                .desired_width(220.0)
-                .fill(if used >= 0.9 {
-                    Color32::from_rgb(0xdc, 0x26, 0x26)
-                } else {
-                    Color32::from_rgb(0x25, 0x63, 0xeb)
-                });
-            ui.add(bar);
-            ui.label(format!(
-                "{} free of {}",
-                format::size_u64(free),
-                format::size_u64(total)
-            ));
-        });
+        capacity_bar(ui, total, free, 220.0, "");
     }
     let facts: Vec<String> = [
         d.label.as_ref().map(|l| format!("“{l}”")),
