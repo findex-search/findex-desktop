@@ -1,0 +1,263 @@
+//! The findex Server's HTTP API: search, API Tokens, File content.
+
+use std::io::Read as _;
+use std::time::Duration;
+
+use serde::Deserialize;
+
+/// One Result.
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+pub struct Hit {
+    /// `[device, volume, local_id]`, for `entries/{id}/content`.
+    #[serde(default)]
+    pub id: Vec<i64>,
+    pub name: String,
+    pub parent_path: String,
+    pub device: String,
+    #[serde(default)]
+    pub folder: bool,
+    pub size: Option<i64>,
+    pub date_modified_ns: Option<i64>,
+    #[serde(default)]
+    pub availability: String,
+}
+
+impl Hit {
+    /// Full path, joined with the Device's own separator.
+    #[must_use]
+    pub fn path(&self) -> String {
+        if self.parent_path.is_empty() {
+            return self.name.clone();
+        }
+        let sep = if self.parent_path.contains('\\') {
+            '\\'
+        } else {
+            '/'
+        };
+        let parent = self.parent_path.trim_end_matches(['/', '\\']);
+        format!("{parent}{sep}{}", self.name)
+    }
+
+    #[must_use]
+    pub fn online(&self) -> bool {
+        self.availability == "online"
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
+pub struct Counts {
+    pub items: u64,
+    pub folders: u64,
+    pub size: u64,
+}
+
+/// One page of Results plus totals.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct Page {
+    pub total: u64,
+    pub results: Vec<Hit>,
+    #[serde(default)]
+    pub matched: Counts,
+    #[serde(default)]
+    pub indexed: Counts,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Sort {
+    #[default]
+    Name,
+    Size,
+    DateModified,
+}
+
+impl Sort {
+    fn param(self) -> &'static str {
+        match self {
+            Self::Name => "name",
+            Self::Size => "size",
+            Self::DateModified => "date_modified",
+        }
+    }
+}
+
+/// The Server answered 401: the token is gone (revoked) and the user must log in again.
+#[derive(Debug)]
+pub struct Unauthorized;
+
+impl std::fmt::Display for Unauthorized {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("not logged in")
+    }
+}
+
+impl std::error::Error for Unauthorized {}
+
+/// A client for one Server.
+#[derive(Clone)]
+pub struct Api {
+    base: String,
+    token: String,
+    agent: ureq::Agent,
+}
+
+fn agent() -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(30)))
+        .http_status_as_error(false)
+        .build()
+        .into()
+}
+
+/// The reply body as text, capped (error messages).
+fn text(mut r: ureq::http::Response<ureq::Body>) -> String {
+    let mut s = String::new();
+    let _ = r.body_mut().as_reader().take(4096).read_to_string(&mut s);
+    s
+}
+
+impl Api {
+    #[must_use]
+    pub fn new(base: &str, token: &str) -> Self {
+        Self {
+            base: base.trim_end_matches('/').to_owned(),
+            token: token.to_owned(),
+            agent: agent(),
+        }
+    }
+
+    /// Trades user name and password for an API Token named after this computer.
+    ///
+    /// # Errors
+    /// Wrong credentials, rate limit, or an unreachable Server.
+    pub fn issue_token(
+        base: &str,
+        user: &str,
+        password: &str,
+        name: &str,
+    ) -> anyhow::Result<String> {
+        let base = base.trim_end_matches('/');
+        let r = agent()
+            .post(&format!("{base}/api/v1/tokens"))
+            .send_json(serde_json::json!({ "user": user, "password": password, "name": name }))?;
+        match r.status().as_u16() {
+            201 => {
+                let v: serde_json::Value = serde_json::from_str(&text(r))?;
+                v["token"]
+                    .as_str()
+                    .map(str::to_owned)
+                    .ok_or_else(|| anyhow::anyhow!("the Server sent no token"))
+            }
+            401 => anyhow::bail!("wrong user name or password"),
+            429 => anyhow::bail!("too many logins; try again in an hour"),
+            s => anyhow::bail!("the Server answered HTTP {s}"),
+        }
+    }
+
+    /// One page of Results.
+    ///
+    /// # Errors
+    /// [`Unauthorized`], an invalid Query (with the Server's reason), or network errors.
+    pub fn search(
+        &self,
+        q: &str,
+        sort: Sort,
+        desc: bool,
+        offset: u64,
+        count: u64,
+    ) -> anyhow::Result<Page> {
+        let r = self
+            .agent
+            .get(&format!("{}/api/v1/search", self.base))
+            .header("Authorization", &format!("Bearer {}", self.token))
+            .query("q", q)
+            .query("sort", sort.param())
+            .query("desc", if desc { "1" } else { "0" })
+            .query("offset", offset.to_string())
+            .query("count", count.to_string())
+            .call()?;
+        match r.status().as_u16() {
+            200 => Ok(serde_json::from_str(&text_unbounded(r))?),
+            401 => Err(Unauthorized.into()),
+            400 => {
+                let v: serde_json::Value = serde_json::from_str(&text(r)).unwrap_or_default();
+                anyhow::bail!("{}", v["error"].as_str().unwrap_or("invalid search"))
+            }
+            s => anyhow::bail!("search failed: HTTP {s}"),
+        }
+    }
+
+    /// Downloads a File from its Device through the Server into `dest`.
+    ///
+    /// # Errors
+    /// The Device is offline, refuses, or the download breaks.
+    pub fn download(&self, hit: &Hit, dest: &std::path::Path) -> anyhow::Result<()> {
+        let [device, volume, local] = hit.id.as_slice() else {
+            anyhow::bail!("this Result has no id (old Server)");
+        };
+        let mut r = self
+            .agent
+            .get(&format!(
+                "{}/api/v1/entries/{device}/{volume}/{local}/content",
+                self.base
+            ))
+            .header("Authorization", &format!("Bearer {}", self.token))
+            .config()
+            .timeout_global(Some(Duration::from_secs(3600)))
+            .build()
+            .call()?;
+        match r.status().as_u16() {
+            200 => {
+                let mut f = std::fs::File::create(dest)?;
+                std::io::copy(&mut r.body_mut().as_reader(), &mut f)?;
+                Ok(())
+            }
+            401 => Err(Unauthorized.into()),
+            s => anyhow::bail!("{} (HTTP {s})", text(r).trim()),
+        }
+    }
+}
+
+/// The whole body (search pages can be large); limited to 64 MiB.
+fn text_unbounded(mut r: ureq::http::Response<ureq::Body>) -> String {
+    let mut s = String::new();
+    let _ = r
+        .body_mut()
+        .as_reader()
+        .take(64 << 20)
+        .read_to_string(&mut s);
+    s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_a_search_page() -> anyhow::Result<()> {
+        let page: Page = serde_json::from_str(
+            r#"{"indexed":{"folders":4,"items":9,"size":100},"matched":{"folders":0,"items":1,"size":44},
+                "results":[{"availability":"online","date_modified_ns":1,"device":"pc","folder":false,
+                "id":[2,3,4],"name":"a.txt","parent_path":"C:\\Users","size":44}],"total":1}"#,
+        )?;
+        assert_eq!(page.total, 1);
+        assert_eq!(page.results[0].path(), "C:\\Users\\a.txt");
+        assert_eq!(page.matched.size, 44);
+        assert!(page.results[0].online());
+        Ok(())
+    }
+
+    #[test]
+    fn joins_unix_paths() {
+        let h = Hit {
+            id: vec![],
+            name: "b".into(),
+            parent_path: "/srv/".into(),
+            device: "nas".into(),
+            folder: false,
+            size: None,
+            date_modified_ns: None,
+            availability: String::new(),
+        };
+        assert_eq!(h.path(), "/srv/b");
+    }
+}
