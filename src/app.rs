@@ -12,6 +12,7 @@ use crate::columns::{self, Col};
 use crate::config::Config;
 use crate::format;
 use crate::sources::SourcesWindow;
+use crate::thumbs::Thumbs;
 use crate::worker::{self, Request, Response};
 
 /// Rows per request; more load while scrolling.
@@ -68,6 +69,7 @@ struct Search {
     cols: Vec<Col>,
     view: View,
     sources: SourcesWindow,
+    thumbs: Thumbs,
 }
 
 /// Window state that isn't search data.
@@ -77,6 +79,8 @@ struct View {
     focus_query: bool,
     /// The search syntax window is open.
     show_help: bool,
+    /// Thumbnail grid instead of the details table.
+    grid: bool,
 }
 
 pub struct App {
@@ -139,6 +143,7 @@ impl Search {
         let api = Api::new(&config.server, &config.token);
         let repaint = ctx.clone();
         let (tx, rx) = worker::start(api.clone(), move || repaint.request_repaint());
+        let thumbs = Thumbs::new(&api, ctx);
         let mut s = Self {
             api,
             tx,
@@ -162,8 +167,10 @@ impl Search {
             view: View {
                 focus_query: true,
                 show_help: false,
+                grid: false,
             },
             sources: SourcesWindow::new(),
+            thumbs,
         };
         s.search_now();
         s
@@ -176,6 +183,7 @@ impl Search {
     }
 
     fn search_now(&mut self) {
+        self.thumbs.clear_queue();
         self.generation += 1;
         self.pending = None;
         self.loading_more = false;
@@ -481,12 +489,19 @@ impl App {
         let logout = top_bar(ui, s);
         status_bar(ui, s);
         filter_sidebar(ui, s);
+        s.thumbs.receive(ctx);
         egui::CentralPanel::default().show(ui, |ui| {
-            let (open, changed) = results(ui, s);
-            if open.is_some() {
-                open_hit = open;
+            if s.view.grid {
+                if let Some(i) = grid(ui, s) {
+                    open_hit = Some(i);
+                }
+            } else {
+                let (open, changed) = results(ui, s);
+                if open.is_some() {
+                    open_hit = open;
+                }
+                columns_changed = changed;
             }
-            columns_changed = changed;
         });
         crate::help::window(ctx, &mut s.view.show_help);
         if s.sources.open {
@@ -527,6 +542,14 @@ fn top_bar(ui: &mut egui::Ui, s: &mut Search) -> bool {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.button("Log out").clicked() {
                     logout = true;
+                }
+                let view = if s.view.grid { "Details" } else { "Thumbnails" };
+                if ui
+                    .button(view)
+                    .on_hover_text("Switch between details and thumbnails")
+                    .clicked()
+                {
+                    s.view.grid = !s.view.grid;
                 }
                 if ui.button("?").on_hover_text("Search syntax").clicked() {
                     s.view.show_help = !s.view.show_help;
@@ -745,4 +768,128 @@ fn results(ui: &mut egui::Ui, s: &mut Search) -> (Option<usize>, bool) {
         s.load_more();
     }
     (open_hit, toggled.is_some())
+}
+
+/// Width and height of one grid tile.
+const TILE: [f32; 2] = [168.0, 196.0];
+
+/// The thumbnail grid: only visible rows are laid out; thumbnails of images load as they come
+/// into view. Returns a Result to open.
+fn grid(ui: &mut egui::Ui, s: &mut Search) -> Option<usize> {
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a small, non-negative tile count"
+    )]
+    let per_row = ((ui.available_width() / TILE[0]).floor().max(1.0) as usize).max(1);
+    let rows = s.hits.len().div_ceil(per_row);
+    let mut open_hit = None;
+    let mut last_row = 0;
+    egui::ScrollArea::vertical()
+        .auto_shrink(false)
+        .show_rows(ui, TILE[1], rows, |ui, range| {
+            for r in range {
+                last_row = last_row.max(r);
+                ui.horizontal(|ui| {
+                    for i in r * per_row..((r + 1) * per_row).min(s.hits.len()) {
+                        if let Some(open) = tile(ui, s, i) {
+                            open_hit = Some(open);
+                        }
+                    }
+                });
+            }
+        });
+    if !s.hits.is_empty() && (last_row + 1) * per_row + 100 >= s.hits.len() {
+        s.load_more();
+    }
+    open_hit
+}
+
+/// One tile: thumbnail (or a type icon), name, device.
+fn tile(ui: &mut egui::Ui, s: &mut Search, i: usize) -> Option<usize> {
+    let (rect, resp) = ui.allocate_exact_size(TILE.into(), egui::Sense::click());
+    let h = s.hits.get(i)?.clone();
+    let selected = s.selected == Some(i);
+    let painter = ui.painter_at(rect);
+    let visuals = ui.visuals();
+    if selected {
+        painter.rect_filled(rect.shrink(2.0), 6.0, visuals.selection.bg_fill);
+    } else if resp.hovered() {
+        painter.rect_filled(rect.shrink(2.0), 6.0, visuals.faint_bg_color);
+    }
+    let image_rect = egui::Rect::from_min_size(
+        rect.min + egui::vec2(8.0, 8.0),
+        egui::vec2(TILE[0] - 16.0, TILE[1] - 52.0),
+    );
+    let dim = if h.online() { 1.0 } else { 0.45 };
+    if let Some(tex) = s.thumbs.get(&h) {
+        // Fit inside the box, keeping the aspect ratio.
+        let size = tex.resolution_vec2();
+        let scale = (image_rect.width() / size.x)
+            .min(image_rect.height() / size.y)
+            .min(1.0);
+        let shown = egui::Rect::from_center_size(image_rect.center(), size * scale);
+        painter.image(
+            tex.id(),
+            shown,
+            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+            Color32::WHITE.gamma_multiply(dim),
+        );
+    } else {
+        let icon = if h.folder {
+            "📁"
+        } else if crate::thumbs::has_thumbnail(&h) {
+            "🖼"
+        } else {
+            "📄"
+        };
+        painter.text(
+            image_rect.center(),
+            egui::Align2::CENTER_CENTER,
+            icon,
+            egui::FontId::proportional(40.0),
+            visuals.weak_text_color(),
+        );
+    }
+    let text_color = if h.online() {
+        visuals.text_color()
+    } else {
+        visuals.weak_text_color()
+    };
+    let name_pos = egui::pos2(rect.min.x + 8.0, rect.max.y - 40.0);
+    let galley = ui.painter().layout(
+        h.name.clone(),
+        egui::FontId::proportional(13.0),
+        text_color,
+        TILE[0] - 16.0,
+    );
+    // At most two lines of the name.
+    painter
+        .with_clip_rect(egui::Rect::from_min_size(
+            name_pos,
+            egui::vec2(TILE[0] - 16.0, 32.0),
+        ))
+        .galley(name_pos, galley, text_color);
+    let resp = resp.on_hover_text(format!(
+        "{}\n{} · {}",
+        h.path(),
+        h.device,
+        crate::format::size(h.size)
+    ));
+    if resp.clicked() {
+        s.selected = Some(i);
+    }
+    let mut open = resp.double_clicked().then_some(i);
+    resp.context_menu(|ui| {
+        s.selected = Some(i);
+        if ui.button("Open").clicked() {
+            open = Some(i);
+            ui.close();
+        }
+        if ui.button("Copy path").clicked() {
+            ui.ctx().copy_text(h.path());
+            ui.close();
+        }
+    });
+    open
 }

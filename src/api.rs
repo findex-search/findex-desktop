@@ -295,6 +295,47 @@ impl Api {
     }
 }
 
+/// A Live Thumbnail answer.
+pub enum Thumb {
+    /// WebP bytes.
+    Image(Vec<u8>),
+    /// The File has none (not an image, too large, changed).
+    None,
+    /// Not now (Device offline or busy); ask again later.
+    Later,
+}
+
+impl Api {
+    /// A thumbnail of `hit`, at most `size` pixels on its long side.
+    ///
+    /// # Errors
+    /// [`Unauthorized`] or network errors.
+    pub fn thumbnail(&self, hit: &Hit, size: u32) -> anyhow::Result<Thumb> {
+        let [device, volume, local] = hit.id.as_slice() else {
+            return Ok(Thumb::None);
+        };
+        let mut r = self
+            .agent
+            .get(&format!(
+                "{}/api/v1/entries/{device}/{volume}/{local}/thumbnail",
+                self.base
+            ))
+            .header("Authorization", &format!("Bearer {}", self.token))
+            .query("size", size.to_string())
+            .call()?;
+        match r.status().as_u16() {
+            200 => {
+                let mut b = Vec::new();
+                r.body_mut().as_reader().take(8 << 20).read_to_end(&mut b)?;
+                Ok(Thumb::Image(b))
+            }
+            401 => Err(Unauthorized.into()),
+            404 | 415 => Ok(Thumb::None),
+            _ => Ok(Thumb::Later),
+        }
+    }
+}
+
 /// The whole body (search pages can be large); limited to 64 MiB.
 fn text_unbounded(mut r: ureq::http::Response<ureq::Body>) -> String {
     let mut s = String::new();

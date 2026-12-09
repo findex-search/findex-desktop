@@ -14,6 +14,7 @@ mod config;
 mod format;
 mod help;
 mod sources;
+mod thumbs;
 mod worker;
 
 fn main() -> anyhow::Result<()> {
