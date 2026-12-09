@@ -11,6 +11,7 @@ use crate::api::{Api, Counts, Hit, Sort};
 use crate::columns::{self, Col};
 use crate::config::Config;
 use crate::format;
+use crate::locations::Locations;
 use crate::sources::SourcesWindow;
 use crate::thumbs::Thumbs;
 use crate::worker::{self, Request, Response};
@@ -70,6 +71,7 @@ struct Search {
     view: View,
     sources: SourcesWindow,
     thumbs: Thumbs,
+    locations: Locations,
 }
 
 /// Window state that isn't search data.
@@ -144,6 +146,7 @@ impl Search {
         let repaint = ctx.clone();
         let (tx, rx) = worker::start(api.clone(), move || repaint.request_repaint());
         let thumbs = Thumbs::new(&api, ctx);
+        let locations = Locations::new(&api, ctx);
         let mut s = Self {
             api,
             tx,
@@ -171,15 +174,21 @@ impl Search {
             },
             sources: SourcesWindow::new(),
             thumbs,
+            locations,
         };
         s.search_now();
         s
     }
 
     fn full_query(&self) -> String {
-        format!("{} {}", FILTERS[self.filter].1, self.query.trim())
-            .trim()
-            .to_owned()
+        format!(
+            "{} {} {}",
+            FILTERS[self.filter].1,
+            self.locations.active,
+            self.query.trim()
+        )
+        .trim()
+        .to_owned()
     }
 
     fn search_now(&mut self) {
@@ -564,6 +573,7 @@ fn top_bar(ui: &mut egui::Ui, s: &mut Search) -> bool {
             if home.clicked() {
                 s.query.clear();
                 s.filter = 0;
+                s.locations.active.clear();
                 s.view.focus_query = true;
                 s.search_now();
             }
@@ -611,16 +621,21 @@ fn top_bar(ui: &mut egui::Ui, s: &mut Search) -> bool {
 fn filter_sidebar(ui: &mut egui::Ui, s: &mut Search) {
     egui::Panel::left("filters")
         .resizable(false)
-        .exact_size(130.0)
+        .exact_size(170.0)
         .show(ui, |ui| {
-            ui.add_space(6.0);
-            ui.label(RichText::new("FILTERS").small().weak());
-            for (i, (label, _)) in FILTERS.iter().enumerate() {
-                if ui.selectable_label(s.filter == i, *label).clicked() && s.filter != i {
-                    s.filter = i;
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                ui.add_space(6.0);
+                ui.label(RichText::new("FILTERS").small().weak());
+                for (i, (label, _)) in FILTERS.iter().enumerate() {
+                    if ui.selectable_label(s.filter == i, *label).clicked() && s.filter != i {
+                        s.filter = i;
+                        s.search_now();
+                    }
+                }
+                if s.locations.ui(ui) {
                     s.search_now();
                 }
-            }
+            });
         });
 }
 

@@ -13,6 +13,7 @@ mod columns;
 mod config;
 mod format;
 mod help;
+mod locations;
 mod sources;
 mod thumbs;
 mod worker;
