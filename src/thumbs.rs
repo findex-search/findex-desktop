@@ -92,10 +92,15 @@ impl Thumbs {
         }
     }
 
-    /// Forgets queued requests (a new search replaced the results).
-    pub fn clear_queue(&self) {
+    /// Forgets queued requests (a new search replaced the results), and their `Loading` slots so
+    /// the same files are asked for again when they show up in the new results.
+    pub fn clear_queue(&mut self) {
         if let Ok(mut q) = self.queue.lock() {
-            q.clear();
+            for hit in q.drain(..) {
+                if matches!(self.slots.get(&hit.id), Some(Slot::Loading)) {
+                    self.slots.remove(&hit.id);
+                }
+            }
         }
     }
 

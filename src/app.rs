@@ -338,8 +338,15 @@ fn open(api: &Api, hit: &Hit, notes: &mpsc::Sender<String>) {
     let (api, hit, notes) = (api.clone(), hit.clone(), notes.clone());
     let _ = notes.send(format!("Fetching {} from {}…", hit.name, hit.device));
     std::thread::spawn(move || {
-        let dir = std::env::temp_dir().join("findex");
-        let dest = dir.join(&hit.name);
+        // Names come from other Devices: keep only a plain file name, in a folder of its own.
+        let dir = std::env::temp_dir().join("findex").join(format!(
+            "{:x}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let dest = dir.join(safe_name(&hit.name));
         let result = std::fs::create_dir_all(&dir)
             .map_err(anyhow::Error::from)
             .and_then(|()| api.download(&hit, &dest))
@@ -349,6 +356,28 @@ fn open(api: &Api, hit: &Hit, notes: &mpsc::Sender<String>) {
             Err(e) => format!("Can't open {}: {e:#}", hit.name),
         });
     });
+}
+
+/// A remote Entry name as a harmless local file name: no folders, drive letters or `..`, and
+/// nothing Windows reserves.
+fn safe_name(name: &str) -> String {
+    let last = name.rsplit(['/', '\\']).next().unwrap_or_default();
+    let clean: String = last
+        .chars()
+        .map(|c| {
+            if c.is_control() || r#"<>:"|?*"#.contains(c) {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let clean = clean.trim_matches([' ', '.']);
+    if clean.is_empty() {
+        "file".into()
+    } else {
+        clean.to_owned()
+    }
 }
 
 impl eframe::App for App {
@@ -892,4 +921,18 @@ fn tile(ui: &mut egui::Ui, s: &mut Search, i: usize) -> Option<usize> {
         }
     });
     open
+}
+
+#[cfg(test)]
+mod tests {
+    use super::safe_name;
+
+    #[test]
+    fn remote_names_cannot_leave_the_folder() {
+        assert_eq!(safe_name(r"..\..\Startup\x.bat"), "x.bat");
+        assert_eq!(safe_name("../../etc/x"), "x");
+        assert_eq!(safe_name(r"C:evil.txt"), "C_evil.txt");
+        assert_eq!(safe_name(".."), "file");
+        assert_eq!(safe_name("photo 1.jpg"), "photo 1.jpg");
+    }
 }
