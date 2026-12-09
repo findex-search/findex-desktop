@@ -9,8 +9,11 @@
 
 mod api;
 mod app;
+mod columns;
 mod config;
 mod format;
+mod help;
+mod sources;
 mod worker;
 
 fn main() -> anyhow::Result<()> {

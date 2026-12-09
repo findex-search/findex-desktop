@@ -8,8 +8,10 @@ use eframe::egui::{self, Color32, Key, RichText};
 use egui_extras::{Column, TableBuilder};
 
 use crate::api::{Api, Counts, Hit, Sort};
+use crate::columns::{self, Col};
 use crate::config::Config;
 use crate::format;
+use crate::sources::SourcesWindow;
 use crate::worker::{self, Request, Response};
 
 /// Rows per request; more load while scrolling.
@@ -63,7 +65,18 @@ struct Search {
     selected: Option<usize>,
     error: String,
     message: String,
+    cols: Vec<Col>,
+    view: View,
+    sources: SourcesWindow,
+}
+
+/// Window state that isn't search data.
+#[derive(Default)]
+struct View {
+    /// Put the cursor into the query box on the next frame.
     focus_query: bool,
+    /// The search syntax window is open.
+    show_help: bool,
 }
 
 pub struct App {
@@ -118,6 +131,11 @@ impl App {
 
 impl Search {
     fn new(ctx: &egui::Context, config: &Config) -> Self {
+        let cols = if config.columns.is_empty() {
+            columns::from_keys(&columns::DEFAULT.map(String::from))
+        } else {
+            columns::from_keys(&config.columns)
+        };
         let api = Api::new(&config.server, &config.token);
         let repaint = ctx.clone();
         let (tx, rx) = worker::start(api.clone(), move || repaint.request_repaint());
@@ -140,7 +158,12 @@ impl Search {
             selected: None,
             error: String::new(),
             message: String::new(),
-            focus_query: true,
+            cols,
+            view: View {
+                focus_query: true,
+                show_help: false,
+            },
+            sources: SourcesWindow::new(),
         };
         s.search_now();
         s
@@ -252,6 +275,27 @@ impl Search {
                 self.selected = Some(self.selected.map_or(0, |i| i.saturating_sub(1)));
             }
         }
+        let (focus, refresh, open_folder) = ctx.input(|i| {
+            (
+                i.modifiers.command && i.key_pressed(Key::L),
+                i.key_pressed(Key::F5),
+                i.modifiers.command && i.key_pressed(Key::O),
+            )
+        });
+        if focus {
+            self.view.focus_query = true;
+        }
+        if refresh {
+            self.search_now();
+        }
+        if open_folder && let Some(h) = self.selected.and_then(|i| self.hits.get(i)) {
+            let folder = std::path::Path::new(&h.parent_path);
+            if folder.exists() {
+                let _ = opener::open(folder);
+            } else {
+                self.message = "That folder is on another device".into();
+            }
+        }
         if esc && !self.query.is_empty() {
             self.query.clear();
             self.search_now();
@@ -347,46 +391,54 @@ impl App {
         };
         let mut submit = false;
         egui::CentralPanel::default().show(ui, |ui| {
-            ui.vertical_centered(|ui| {
-                ui.add_space(60.0);
-                ui.heading("findex");
-                ui.label("Log in once; findex keeps an API Token, never your password.");
-                ui.add_space(12.0);
-                egui::Grid::new("login")
-                    .num_columns(2)
-                    .spacing([8.0, 8.0])
-                    .show(ui, |ui| {
-                        ui.label("Server");
-                        ui.add(
-                            egui::TextEdit::singleline(server)
-                                .hint_text("https://findex.example/")
-                                .desired_width(280.0),
-                        );
-                        ui.end_row();
-                        ui.label("User");
-                        ui.add(egui::TextEdit::singleline(user).desired_width(280.0));
-                        ui.end_row();
-                        ui.label("Password");
-                        let pw = ui.add(
-                            egui::TextEdit::singleline(password)
-                                .password(true)
-                                .desired_width(280.0),
-                        );
-                        if pw.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-                            submit = true;
-                        }
-                        ui.end_row();
-                    });
-                ui.add_space(8.0);
-                if ui
-                    .add_enabled(!*busy, egui::Button::new("Log in"))
-                    .clicked()
-                {
-                    submit = true;
-                }
-                if !error.is_empty() {
-                    ui.colored_label(Color32::from_rgb(0xdc, 0x26, 0x26), error.as_str());
-                }
+            // One fixed-width column, centred as a block: heading, fields and button line up.
+            const FORM: f32 = 360.0;
+            let side = ((ui.available_width() - FORM) / 2.0).max(0.0);
+            ui.add_space(80.0);
+            ui.horizontal(|ui| {
+                ui.add_space(side);
+                ui.vertical(|ui| {
+                    ui.set_width(FORM);
+                    ui.heading(RichText::new("🔎 findex").size(26.0).strong());
+                    ui.label(
+                        RichText::new(
+                            "Log in once; findex keeps an API Token, never your password.",
+                        )
+                        .weak(),
+                    );
+                    ui.add_space(14.0);
+                    ui.label("Server");
+                    ui.add(
+                        egui::TextEdit::singleline(server)
+                            .hint_text("https://findex.example/")
+                            .desired_width(FORM),
+                    );
+                    ui.add_space(6.0);
+                    ui.label("User");
+                    ui.add(egui::TextEdit::singleline(user).desired_width(FORM));
+                    ui.add_space(6.0);
+                    ui.label("Password");
+                    let pw = ui.add(
+                        egui::TextEdit::singleline(password)
+                            .password(true)
+                            .desired_width(FORM),
+                    );
+                    if pw.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                        submit = true;
+                    }
+                    ui.add_space(12.0);
+                    let button = egui::Button::new(RichText::new("Log in").strong())
+                        .min_size([FORM, 30.0].into());
+                    if ui.add_enabled(!*busy, button).clicked() {
+                        submit = true;
+                    }
+                    if *busy {
+                        ui.spinner();
+                    }
+                    if !error.is_empty() {
+                        ui.colored_label(Color32::from_rgb(0xdc, 0x26, 0x26), error.as_str());
+                    }
+                });
             });
         });
         if submit && !*busy {
@@ -418,23 +470,36 @@ impl App {
             self.logged_out("Your login expired; log in again.");
             return;
         }
+        // Search once typing has paused; wake exactly then (no busy repainting).
         if s.pending.is_some_and(|d| Instant::now() >= d) {
             s.search_now();
         } else if let Some(d) = s.pending {
             ctx.request_repaint_after(d.saturating_duration_since(Instant::now()));
         }
         let mut open_hit = s.keys(ctx);
+        let mut columns_changed = false;
         let logout = top_bar(ui, s);
         status_bar(ui, s);
+        filter_sidebar(ui, s);
         egui::CentralPanel::default().show(ui, |ui| {
-            if let Some(i) = results(ui, s) {
-                open_hit = Some(i);
+            let (open, changed) = results(ui, s);
+            if open.is_some() {
+                open_hit = open;
             }
+            columns_changed = changed;
         });
+        crate::help::window(ctx, &mut s.view.show_help);
+        if s.sources.open {
+            s.sources.draw(ctx, &s.api);
+        }
         if let Some(i) = open_hit
             && let Some(h) = s.hits.get(i)
         {
             open(&s.api, h, &self.notes.0);
+        }
+        if columns_changed {
+            self.config.columns = s.cols.iter().map(|c| c.key().to_owned()).collect();
+            let _ = self.config.save(&self.config_path);
         }
         if logout {
             self.logged_out("");
@@ -442,59 +507,93 @@ impl App {
     }
 }
 
-/// Query box, quick Filter, log out. Returns true when "Log out" was clicked.
+/// The findex banner (back to a fresh search), query box, Sources, help, log out.
+/// Returns true when "Log out" was clicked.
 fn top_bar(ui: &mut egui::Ui, s: &mut Search) -> bool {
     let mut logout = false;
     egui::Panel::top("bar").show(ui, |ui| {
         ui.add_space(6.0);
         ui.horizontal(|ui| {
-            let edit = ui.add(
-                egui::TextEdit::singleline(&mut s.query)
-                    .hint_text("Search files and folders on all your devices")
-                    .desired_width(ui.available_width() - 220.0)
-                    .font(egui::TextStyle::Heading),
-            );
-            if s.focus_query {
-                edit.request_focus();
-                s.focus_query = false;
+            let home = ui
+                .add(egui::Button::new(RichText::new("🔎 findex").strong().size(18.0)).frame(false))
+                .on_hover_text("Back to search");
+            if home.clicked() {
+                s.query.clear();
+                s.filter = 0;
+                s.view.focus_query = true;
+                s.search_now();
             }
-            if edit.changed() {
-                s.pending = Some(Instant::now() + TYPING);
-            }
-            egui::ComboBox::from_id_salt("filter")
-                .selected_text(FILTERS[s.filter].0)
-                .show_ui(ui, |ui| {
-                    for (i, (label, _)) in FILTERS.iter().enumerate() {
-                        if ui.selectable_value(&mut s.filter, i, *label).changed() {
-                            s.search_now();
-                        }
-                    }
-                });
-            if ui.button("Log out").clicked() {
-                logout = true;
-            }
+            // Right side first, so the query box can take exactly what's left.
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("Log out").clicked() {
+                    logout = true;
+                }
+                if ui.button("?").on_hover_text("Search syntax").clicked() {
+                    s.view.show_help = !s.view.show_help;
+                }
+                if ui.button("Sources").clicked() {
+                    let ctx = ui.ctx().clone();
+                    s.sources.show_fresh(&s.api, &ctx);
+                }
+                let edit = ui.add(
+                    egui::TextEdit::singleline(&mut s.query)
+                        .hint_text("Search files and folders on all your devices   (Ctrl+L)")
+                        .desired_width(ui.available_width())
+                        .font(egui::TextStyle::Heading),
+                );
+                if s.view.focus_query {
+                    edit.request_focus();
+                    s.view.focus_query = false;
+                }
+                if edit.changed() {
+                    s.pending = Some(Instant::now() + TYPING);
+                }
+            });
         });
         ui.add_space(6.0);
     });
     logout
 }
 
-/// Counts like the Everything app's status bar, the selection, total size.
+/// Quick Filters, like the Everything app's Filters pane.
+fn filter_sidebar(ui: &mut egui::Ui, s: &mut Search) {
+    egui::Panel::left("filters")
+        .resizable(false)
+        .exact_size(130.0)
+        .show(ui, |ui| {
+            ui.add_space(6.0);
+            ui.label(RichText::new("FILTERS").small().weak());
+            for (i, (label, _)) in FILTERS.iter().enumerate() {
+                if ui.selectable_label(s.filter == i, *label).clicked() && s.filter != i {
+                    s.filter = i;
+                    s.search_now();
+                }
+            }
+        });
+}
+
+/// Counts like the Everything app's status bar, the selection, total size. Each part gets a
+/// fixed share of the width and is truncated, so the layout doesn't shift between frames.
 fn status_bar(ui: &mut egui::Ui, s: &Search) {
     egui::Panel::bottom("status").show(ui, |ui| {
+        let w = ui.available_width();
         ui.horizontal(|ui| {
-            if s.error.is_empty() {
-                ui.label(format::counts(s.matched, s.indexed.items, &s.full_query()))
-                    .on_hover_text(format!("{} ms", s.millis));
+            let part = |ui: &mut egui::Ui, width: f32, text: RichText| {
+                ui.add_sized([width, 18.0], egui::Label::new(text).truncate())
+            };
+            let left = if s.error.is_empty() {
+                RichText::new(format::counts(s.matched, s.indexed.items, &s.full_query()))
             } else {
-                ui.colored_label(Color32::from_rgb(0xdc, 0x26, 0x26), &s.error);
-            }
+                RichText::new(&s.error).color(Color32::from_rgb(0xdc, 0x26, 0x26))
+            };
+            part(ui, w * 0.34, left).on_hover_text(format!("{} ms", s.millis));
             ui.separator();
-            if let Some(h) = s.selected.and_then(|i| s.hits.get(i)) {
-                ui.label(format!("{} · {}", h.device, h.path()));
-            } else if !s.message.is_empty() {
-                ui.label(&s.message);
-            }
+            let middle = match s.selected.and_then(|i| s.hits.get(i)) {
+                Some(h) => format!("{} · {}", h.device, h.path()),
+                None => s.message.clone(),
+            };
+            part(ui, w * 0.46, RichText::new(middle).weak());
+            ui.separator();
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.label(format!("Size: {}", format::size_u64(s.matched.size)));
             });
@@ -502,54 +601,61 @@ fn status_bar(ui: &mut egui::Ui, s: &Search) {
     });
 }
 
-/// The results table; returns a Result to open (double-click or the context menu).
-fn results(ui: &mut egui::Ui, s: &mut Search) -> Option<usize> {
-    let arrow = |sort: Sort| match (s.sort == sort, s.desc) {
-        (false, _) => "",
-        (true, true) => " ⏷",
-        (true, false) => " ⏶",
-    };
-    let heads = (
-        format!("Name{}", arrow(Sort::Name)),
-        format!("Size{}", arrow(Sort::Size)),
-        format!("Date modified{}", arrow(Sort::DateModified)),
-    );
+/// The results table. Returns a Result to open, and whether the visible columns changed.
+fn results(ui: &mut egui::Ui, s: &mut Search) -> (Option<usize>, bool) {
     let mut sort_click: Option<Sort> = None;
     let mut open_hit = None;
+    let mut toggled: Option<Col> = None;
     let row_h = ui.text_style_height(&egui::TextStyle::Body) + 6.0;
     let mut last_visible = 0usize;
-    TableBuilder::new(ui)
+    let cols = s.cols.clone();
+    let mut table = TableBuilder::new(ui)
         .striped(true)
         .resizable(true)
         .sense(egui::Sense::click())
-        .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-        .column(Column::initial(320.0).at_least(120.0).clip(true))
-        .column(Column::remainder().at_least(150.0).clip(true))
-        .column(Column::initial(110.0).clip(true))
-        .column(Column::initial(80.0))
-        .column(Column::initial(130.0))
+        .cell_layout(egui::Layout::left_to_right(egui::Align::Center));
+    for (i, c) in cols.iter().enumerate() {
+        let col = if i + 1 == cols.len() {
+            Column::remainder().at_least(60.0)
+        } else {
+            Column::initial(c.width()).at_least(40.0)
+        };
+        table = table.column(col.clip(true));
+    }
+    table
         .header(row_h + 2.0, |mut h| {
-            h.col(|ui| {
-                if ui.button(RichText::new(&heads.0).strong()).clicked() {
-                    sort_click = Some(Sort::Name);
-                }
-            });
-            h.col(|ui| {
-                ui.strong("Path");
-            });
-            h.col(|ui| {
-                ui.strong("Device");
-            });
-            h.col(|ui| {
-                if ui.button(RichText::new(&heads.1).strong()).clicked() {
-                    sort_click = Some(Sort::Size);
-                }
-            });
-            h.col(|ui| {
-                if ui.button(RichText::new(&heads.2).strong()).clicked() {
-                    sort_click = Some(Sort::DateModified);
-                }
-            });
+            for c in &cols {
+                h.col(|ui| {
+                    // Plain ASCII arrows: the default font has no ⏶/⏷.
+                    let arrow = match (c.sort(), s.sort, s.desc) {
+                        (Some(cs), ss, true) if cs == ss => " v",
+                        (Some(cs), ss, false) if cs == ss => " ^",
+                        _ => "",
+                    };
+                    let resp = ui.add(
+                        egui::Button::new(RichText::new(format!("{}{arrow}", c.label())).strong())
+                            .frame(false),
+                    );
+                    if resp.clicked()
+                        && let Some(sort) = c.sort()
+                    {
+                        sort_click = Some(sort);
+                    }
+                    resp.context_menu(|ui| {
+                        ui.label(RichText::new("Columns").weak());
+                        for col in columns::ALL {
+                            let mut on = cols.contains(&col);
+                            let enabled = col != Col::Name;
+                            if ui
+                                .add_enabled(enabled, egui::Checkbox::new(&mut on, col.label()))
+                                .changed()
+                            {
+                                toggled = Some(col);
+                            }
+                        }
+                    });
+                });
+            }
         })
         .body(|body| {
             body.rows(row_h, s.hits.len(), |mut row| {
@@ -559,38 +665,32 @@ fn results(ui: &mut egui::Ui, s: &mut Search) -> Option<usize> {
                     return;
                 };
                 row.set_selected(s.selected == Some(i));
-                let dim = |t: String| {
-                    if h.online() {
-                        RichText::new(t)
-                    } else {
-                        RichText::new(t).weak()
-                    }
-                };
-                row.col(|ui| {
-                    ui.label(dim(format!(
-                        "{} {}",
-                        if h.folder { "📁" } else { "📄" },
-                        h.name
-                    )));
-                });
-                row.col(|ui| {
-                    ui.label(dim(h.parent_path.clone()).weak());
-                });
-                row.col(|ui| {
-                    ui.label(dim(h.device.clone()).weak());
-                });
-                row.col(|ui| {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(dim(if h.folder {
-                            String::new()
+                for c in &cols {
+                    row.col(|ui| {
+                        let mut text = if *c == Col::Name {
+                            RichText::new(format!(
+                                "{} {}",
+                                if h.folder { "📁" } else { "📄" },
+                                h.name
+                            ))
                         } else {
-                            format::size(h.size)
-                        }));
+                            RichText::new(c.text(h))
+                        };
+                        if !h.online() || *c != Col::Name {
+                            text = text.weak();
+                        }
+                        if c.right_aligned() {
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    ui.add(egui::Label::new(text).truncate());
+                                },
+                            );
+                        } else {
+                            ui.add(egui::Label::new(text).truncate());
+                        }
                     });
-                });
-                row.col(|ui| {
-                    ui.label(dim(format::date(h.date_modified_ns)).weak());
-                });
+                }
                 let resp = row.response();
                 if resp.clicked() {
                     s.selected = Some(i);
@@ -604,6 +704,12 @@ fn results(ui: &mut egui::Ui, s: &mut Search) -> Option<usize> {
                         open_hit = Some(i);
                         ui.close();
                     }
+                    let folder = std::path::Path::new(&h.parent_path);
+                    if folder.exists() && ui.button("Open folder").clicked() {
+                        let _ = opener::open(folder);
+                        ui.close();
+                    }
+                    ui.separator();
                     if ui.button("Copy path").clicked() {
                         ui.ctx().copy_text(h.path());
                         ui.close();
@@ -612,9 +718,8 @@ fn results(ui: &mut egui::Ui, s: &mut Search) -> Option<usize> {
                         ui.ctx().copy_text(h.name.clone());
                         ui.close();
                     }
-                    let folder = std::path::Path::new(&h.parent_path);
-                    if folder.exists() && ui.button("Open folder").clicked() {
-                        let _ = opener::open(folder);
+                    if ui.button("Copy folder path").clicked() {
+                        ui.ctx().copy_text(h.parent_path.clone());
                         ui.close();
                     }
                 });
@@ -623,9 +728,21 @@ fn results(ui: &mut egui::Ui, s: &mut Search) -> Option<usize> {
     if let Some(sort) = sort_click {
         s.sort_by(sort);
     }
+    if let Some(col) = toggled {
+        if s.cols.contains(&col) {
+            s.cols.retain(|c| *c != col);
+        } else {
+            s.cols.push(col);
+            s.cols = columns::ALL
+                .iter()
+                .copied()
+                .filter(|c| s.cols.contains(c))
+                .collect();
+        }
+    }
     // Load the next page a little before the end.
     if !s.hits.is_empty() && last_visible + 100 >= s.hits.len() {
         s.load_more();
     }
-    open_hit
+    (open_hit, toggled.is_some())
 }

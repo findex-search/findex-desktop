@@ -217,6 +217,84 @@ impl Api {
     }
 }
 
+/// A Volume's disk, as `GET /api/v1/sources` reports it (fields the Agent can't see are null).
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct Disk {
+    pub label: Option<String>,
+    pub total_bytes: Option<u64>,
+    pub free_bytes: Option<u64>,
+    pub model: Option<String>,
+    pub serial: Option<String>,
+    pub firmware: Option<String>,
+    pub bus: Option<String>,
+    pub usb_speed_mbps: Option<u32>,
+    pub port: Option<String>,
+    pub removable: bool,
+    pub rotational: Option<bool>,
+    pub health: Option<String>,
+    pub temperature_c: Option<i32>,
+    pub power_on_hours: Option<u64>,
+    pub power_cycles: Option<u64>,
+    pub wear_percent: Option<u32>,
+    pub bad_sectors: Option<u64>,
+    pub device: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct SourceVolume {
+    pub volume_id: i64,
+    pub mount_point: String,
+    pub index_roots: Vec<String>,
+    pub filesystem: Option<String>,
+    pub items: u64,
+    pub folders: u64,
+    pub size: u64,
+    pub hidden: bool,
+    pub disk: Option<Disk>,
+    pub last_synced_ns: Option<i64>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct SourceDevice {
+    pub id: i64,
+    pub name: String,
+    pub owner: String,
+    pub state: String,
+    pub rate_bps: Option<u64>,
+    pub last_seen_ns: Option<i64>,
+    pub last_synced_ns: Option<i64>,
+    pub volumes: Vec<SourceVolume>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct Sources {
+    pub admin: bool,
+    pub devices: Vec<SourceDevice>,
+}
+
+impl Api {
+    /// Devices and Volumes (all Users' for admins).
+    ///
+    /// # Errors
+    /// [`Unauthorized`] or network errors.
+    pub fn sources(&self) -> anyhow::Result<Sources> {
+        let r = self
+            .agent
+            .get(&format!("{}/api/v1/sources", self.base))
+            .header("Authorization", &format!("Bearer {}", self.token))
+            .call()?;
+        match r.status().as_u16() {
+            200 => Ok(serde_json::from_str(&text_unbounded(r))?),
+            401 => Err(Unauthorized.into()),
+            s => anyhow::bail!("sources failed: HTTP {s}"),
+        }
+    }
+}
+
 /// The whole body (search pages can be large); limited to 64 MiB.
 fn text_unbounded(mut r: ureq::http::Response<ureq::Body>) -> String {
     let mut s = String::new();

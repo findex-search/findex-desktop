@@ -12,6 +12,8 @@ pub struct Config {
     pub server: String,
     /// API Token from `POST /api/v1/tokens` (never the password).
     pub token: String,
+    /// Visible result columns (keys of `columns::Col`); empty = the defaults.
+    pub columns: Vec<String>,
 }
 
 impl Config {
@@ -61,6 +63,7 @@ mod tests {
         let c = Config {
             server: "https://findex.example/".into(),
             token: "fdx_x".into(),
+            columns: vec!["name".into()],
         };
         c.save(&p)?;
         assert_eq!(Config::load(&p), c);
