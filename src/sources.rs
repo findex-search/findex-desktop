@@ -57,6 +57,11 @@ impl SourcesWindow {
                 {
                     open = false;
                 }
+                // Lay out within this window's own area: without it the content took the main
+                // window's height, so the list ran past the bottom edge instead of scrolling.
+                let area = ui.ctx().content_rect();
+                let mut root = ui.new_child(egui::UiBuilder::new().max_rect(area));
+                let ui = &mut root;
                 egui::CentralPanel::default().show(ui, |ui| {
                     ui.horizontal(|ui| {
                         if ui.button("Refresh").clicked() {
@@ -67,21 +72,23 @@ impl SourcesWindow {
                         }
                     });
                     ui.separator();
-                    egui::ScrollArea::vertical().show(ui, |ui| match &self.data {
-                        None => {
-                            ui.label("Loading…");
-                        }
-                        Some(Err(e)) => {
-                            ui.colored_label(Color32::from_rgb(0xdc, 0x26, 0x26), e);
-                        }
-                        Some(Ok(s)) => {
-                            for d in &s.devices {
-                                if let Some(f) = device(ui, d, s.admin) {
-                                    flip = Some(f);
+                    egui::ScrollArea::vertical()
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| match &self.data {
+                            None => {
+                                ui.label("Loading…");
+                            }
+                            Some(Err(e)) => {
+                                ui.colored_label(Color32::from_rgb(0xdc, 0x26, 0x26), e);
+                            }
+                            Some(Ok(s)) => {
+                                for d in &s.devices {
+                                    if let Some(f) = device(ui, d, s.admin) {
+                                        flip = Some(f);
+                                    }
                                 }
                             }
-                        }
-                    });
+                        });
                 });
             },
         );
