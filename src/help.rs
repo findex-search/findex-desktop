@@ -43,6 +43,11 @@ const ROWS: &[(&str, &str, &str)] = &[
         "parents, name length, top level, limit",
     ),
     (
+        "",
+        "child:*.jpg  childcount:>10  empty:  dupe:",
+        "folders containing a match or by child count, empty folders, repeated names",
+    ),
+    (
         "Macros",
         "audio: zip: doc: exe: image: video:",
         "common file types",
