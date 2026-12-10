@@ -20,6 +20,9 @@ pub struct Hit {
     pub date_modified_ns: Option<i64>,
     #[serde(default)]
     pub availability: String,
+    /// The parent path in volume GUID form (`\\?\Volume{GUID}\folder`), when the Volume has one.
+    #[serde(default)]
+    pub volume_parent_path: Option<String>,
 }
 
 impl Hit {
@@ -36,6 +39,17 @@ impl Hit {
         };
         let parent = self.parent_path.trim_end_matches(['/', '\\']);
         format!("{parent}{sep}{}", self.name)
+    }
+
+    /// The full path in volume GUID form, when the Volume has one.
+    #[must_use]
+    pub fn volume_path(&self) -> Option<String> {
+        let parent = self.volume_parent_path.as_deref()?;
+        Some(if parent.ends_with('\\') {
+            format!("{parent}{}", self.name)
+        } else {
+            format!("{parent}\\{}", self.name)
+        })
     }
 
     #[must_use]
@@ -313,6 +327,27 @@ impl Api {
         }
     }
 
+    /// Hides a Volume from search, or shows it again (owner or admin).
+    ///
+    /// # Errors
+    /// [`Unauthorized`], not allowed, or network errors.
+    pub fn set_volume_hidden(&self, device: i64, volume: i64, hidden: bool) -> anyhow::Result<()> {
+        let body =
+            serde_json::json!({ "device_id": device, "volume_id": volume, "hidden": hidden });
+        let r = self
+            .agent
+            .post(&format!("{}/api/v1/sources/hidden", self.base))
+            .header("Authorization", &format!("Bearer {}", self.token))
+            .header("Content-Type", "application/json")
+            .send(body.to_string())?;
+        match r.status().as_u16() {
+            204 | 200 => Ok(()),
+            401 => Err(Unauthorized.into()),
+            403 => anyhow::bail!("only the Device's owner or an admin can change this"),
+            s => anyhow::bail!("changing it failed: HTTP {s}"),
+        }
+    }
+
     /// Replaces a User preference.
     ///
     /// # Errors
@@ -413,6 +448,7 @@ mod tests {
             size: None,
             date_modified_ns: None,
             availability: String::new(),
+            volume_parent_path: None,
         };
         assert_eq!(h.path(), "/srv/b");
     }

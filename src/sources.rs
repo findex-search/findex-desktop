@@ -43,6 +43,7 @@ impl SourcesWindow {
         }
         let mut open = self.open;
         let mut refresh = false;
+        let mut flip: Option<(i64, i64, bool)> = None;
         // A real OS window of its own (falls back to an embedded one where
         // the backend can't open more windows).
         ctx.show_viewport_immediate(
@@ -75,7 +76,9 @@ impl SourcesWindow {
                         }
                         Some(Ok(s)) => {
                             for d in &s.devices {
-                                device(ui, d, s.admin);
+                                if let Some(f) = device(ui, d, s.admin) {
+                                    flip = Some(f);
+                                }
                             }
                         }
                     });
@@ -83,7 +86,21 @@ impl SourcesWindow {
             },
         );
         self.open = open;
-        if refresh {
+        if let Some((device, volume, hidden)) = flip {
+            // Change it, then reload so the switch shows what the Server now says.
+            self.open = true;
+            let (tx, rx) = mpsc::channel();
+            let (api, ctx) = (api.clone(), ctx.clone());
+            std::thread::spawn(move || {
+                let result = api
+                    .set_volume_hidden(device, volume, hidden)
+                    .and_then(|()| api.sources())
+                    .map_err(|e| format!("{e:#}"));
+                let _ = tx.send(result);
+                ctx.request_repaint();
+            });
+            self.rx = Some(rx);
+        } else if refresh {
             self.show_fresh(api, ctx);
         }
     }
@@ -117,7 +134,9 @@ pub fn bitrate(bps: u64) -> String {
     }
 }
 
-fn device(ui: &mut egui::Ui, d: &SourceDevice, admin: bool) {
+/// Draws one Device; returns `(device, volume, hidden)` when its "In search" switch was flipped.
+fn device(ui: &mut egui::Ui, d: &SourceDevice, admin: bool) -> Option<(i64, i64, bool)> {
+    let mut flipped = None;
     let (state, color) = state_text(d);
     egui::Frame::group(ui.style()).show(ui, |ui| {
         ui.set_width(ui.available_width());
@@ -164,6 +183,14 @@ fn device(ui: &mut egui::Ui, d: &SourceDevice, admin: bool) {
                     ))
                     .weak(),
                 );
+                let mut in_search = !v.hidden;
+                if ui
+                    .checkbox(&mut in_search, "In search")
+                    .on_hover_text("Hides this Volume from everyone's search; its Entries stay. What gets indexed is chosen on the Device itself.")
+                    .changed()
+                {
+                    flipped = Some((d.id, v.volume_id, !in_search));
+                }
             });
             if let Some(disk) = &v.disk {
                 disk_view(ui, disk);
@@ -171,6 +198,7 @@ fn device(ui: &mut egui::Ui, d: &SourceDevice, admin: bool) {
         }
     });
     ui.add_space(6.0);
+    flipped
 }
 
 /// Sum of capacity and free space over a Device's disks, each disk counted

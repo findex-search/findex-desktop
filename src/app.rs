@@ -19,6 +19,8 @@ use crate::worker::{self, Request, Response};
 
 /// Rows per request; more load while scrolling.
 const PAGE: u64 = 500;
+/// Page size while "Load all" fetches the rest (the Server's largest).
+const ALL_PAGE: u64 = 1000;
 /// Pause after the last keystroke before searching.
 const TYPING: Duration = Duration::from_millis(80);
 
@@ -49,6 +51,10 @@ pub(crate) struct Search {
     /// Search once typing has paused (deadline).
     pending: Option<Instant>,
     loading_more: bool,
+    /// "Load all" is fetching the rest, a large page at a time.
+    loading_all: bool,
+    /// A Result picked for "Download" in a menu, handled after drawing.
+    download: Option<usize>,
     hits: Vec<Hit>,
     total: u64,
     matched: Counts,
@@ -150,6 +156,8 @@ impl Search {
             generation: 0,
             pending: None,
             loading_more: false,
+            loading_all: false,
+            download: None,
             hits: Vec::new(),
             total: 0,
             matched: Counts::default(),
@@ -189,6 +197,7 @@ impl Search {
         self.generation += 1;
         self.pending = None;
         self.loading_more = false;
+        self.loading_all = false;
         let _ = self.tx.send(Request {
             generation: self.generation,
             query: self.full_query(),
@@ -210,7 +219,8 @@ impl Search {
             sort: self.sort,
             desc: self.desc,
             offset: self.hits.len() as u64,
-            count: PAGE,
+            // "Load all" asks for the Server's largest page.
+            count: if self.loading_all { ALL_PAGE } else { PAGE },
         });
     }
 
@@ -226,8 +236,15 @@ impl Search {
             match r.page {
                 Ok(page) => {
                     if r.append {
+                        let empty = page.results.is_empty();
                         self.hits.extend(page.results);
                         self.loading_more = false;
+                        self.total = page.total;
+                        if self.loading_all && !empty && (self.hits.len() as u64) < self.total {
+                            self.load_more();
+                        } else {
+                            self.loading_all = false;
+                        }
                     } else {
                         self.hits = page.results;
                         self.selected = None;
@@ -356,6 +373,44 @@ fn open(api: &Api, hit: &Hit, notes: &mpsc::Sender<String>) {
         let _ = notes.send(match result {
             Ok(()) => format!("Opened {}", hit.name),
             Err(e) => format!("Can't open {}: {e:#}", hit.name),
+        });
+    });
+}
+
+/// Saves a File from its Device into this computer's Downloads folder (never overwriting).
+fn save_to_downloads(api: &Api, hit: &Hit, notes: &mpsc::Sender<String>) {
+    if hit.folder || !hit.online() {
+        let _ = notes.send(format!("{} can't be downloaded now", hit.name));
+        return;
+    }
+    let Some(dir) = dirs::download_dir() else {
+        let _ = notes.send("No Downloads folder on this computer".into());
+        return;
+    };
+    let name = safe_name(&hit.name);
+    let (stem, ext) = match name.rsplit_once('.') {
+        Some((s, e)) if !s.is_empty() => (s.to_owned(), format!(".{e}")),
+        _ => (name.clone(), String::new()),
+    };
+    let dest = (0..1000)
+        .map(|n| {
+            if n == 0 {
+                dir.join(&name)
+            } else {
+                dir.join(format!("{stem} ({n}){ext}"))
+            }
+        })
+        .find(|p| !p.exists())
+        .unwrap_or_else(|| dir.join(&name));
+    let (api, hit, notes) = (api.clone(), hit.clone(), notes.clone());
+    let _ = notes.send(format!("Downloading {} from {}…", hit.name, hit.device));
+    std::thread::spawn(move || {
+        let _ = notes.send(match api.download(&hit, &dest) {
+            Ok(()) => format!("Saved {}", dest.display()),
+            Err(e) => {
+                let _ = std::fs::remove_file(&dest);
+                format!("Can't download {}: {e:#}", hit.name)
+            }
         });
     });
 }
@@ -543,6 +598,11 @@ impl App {
         {
             open(&s.api, h, &self.notes.0);
         }
+        if let Some(i) = s.download.take()
+            && let Some(h) = s.hits.get(i)
+        {
+            save_to_downloads(&s.api, h, &self.notes.0);
+        }
         if columns_changed {
             self.config.columns = s.cols.iter().map(|c| c.key().to_owned()).collect();
             let _ = self.config.save(&self.config_path);
@@ -612,7 +672,7 @@ fn top_bar(ui: &mut egui::Ui, s: &mut Search) -> bool {
 
 /// Counts like the Everything app's status bar, the selection, total size. Each part gets a
 /// fixed share of the width and is truncated, so the layout doesn't shift between frames.
-fn status_bar(ui: &mut egui::Ui, s: &Search) {
+fn status_bar(ui: &mut egui::Ui, s: &mut Search) {
     egui::Panel::bottom("status").show(ui, |ui| {
         let w = ui.available_width();
         ui.horizontal(|ui| {
@@ -627,13 +687,42 @@ fn status_bar(ui: &mut egui::Ui, s: &Search) {
             part(ui, w * 0.34, left).on_hover_text(format!("{} ms", s.millis));
             ui.separator();
             let middle = match s.selected.and_then(|i| s.hits.get(i)) {
-                Some(h) => format!("{} · {}", h.device, h.path()),
+                Some(h) => [
+                    h.device.clone(),
+                    h.path(),
+                    if h.folder {
+                        String::new()
+                    } else {
+                        format::size(h.size)
+                    },
+                    format::date(h.date_modified_ns),
+                    h.volume_path().unwrap_or_default(),
+                ]
+                .into_iter()
+                .filter(|p| !p.is_empty())
+                .collect::<Vec<_>>()
+                .join(" · "),
                 None => s.message.clone(),
             };
             part(ui, w * 0.46, RichText::new(middle).weak());
             ui.separator();
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.label(format!("Size: {}", format::size_u64(s.matched.size)));
+                let left = s.total.saturating_sub(s.hits.len() as u64);
+                if left > 0 {
+                    let label = if s.loading_all {
+                        format!("Loading… {}", format::thousands(s.hits.len() as u64))
+                    } else {
+                        format!("Load all ({} more)", format::thousands(left))
+                    };
+                    if ui
+                        .add_enabled(!s.loading_all, egui::Button::new(label).small())
+                        .clicked()
+                    {
+                        s.loading_all = true;
+                        s.load_more();
+                    }
+                }
             });
         });
     });
@@ -758,6 +847,20 @@ fn results(ui: &mut egui::Ui, s: &mut Search) -> (Option<usize>, bool) {
                     }
                     if ui.button("Copy folder path").clicked() {
                         ui.ctx().copy_text(h.parent_path.clone());
+                        ui.close();
+                    }
+                    if let Some(g) = h.volume_path()
+                        && ui.button("Copy volume GUID path").clicked()
+                    {
+                        ui.ctx().copy_text(g);
+                        ui.close();
+                    }
+                    if !h.folder
+                        && ui
+                            .add_enabled(h.online(), egui::Button::new("Download"))
+                            .clicked()
+                    {
+                        s.download = Some(i);
                         ui.close();
                     }
                 });
@@ -903,6 +1006,20 @@ fn tile(ui: &mut egui::Ui, s: &mut Search, i: usize) -> Option<usize> {
         }
         if ui.button("Copy path").clicked() {
             ui.ctx().copy_text(h.path());
+            ui.close();
+        }
+        if let Some(g) = h.volume_path()
+            && ui.button("Copy volume GUID path").clicked()
+        {
+            ui.ctx().copy_text(g);
+            ui.close();
+        }
+        if !h.folder
+            && ui
+                .add_enabled(h.online(), egui::Button::new("Download"))
+                .clicked()
+        {
+            s.download = Some(i);
             ui.close();
         }
     });
