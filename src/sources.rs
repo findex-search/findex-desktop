@@ -1,5 +1,5 @@
-//! The Sources window's data: every Device with its state and Volumes (capacity, disk, SMART),
-//! formatted for the cards in `ui/sources.slint`.
+//! A Location's Properties: the Devices and Volumes behind it with state, capacity, disk and
+//! SMART, formatted for the cards in `ui/properties.slint`.
 
 use std::collections::HashSet;
 
@@ -7,9 +7,62 @@ use slint::{ModelRc, VecModel};
 
 use crate::api::{Disk, SourceDevice, SourceVolume, Sources};
 use crate::format;
+use crate::locations::plain_root;
+use crate::sidebar::Scope;
 use crate::{DeviceCard, VolumeCard};
 
-/// The window's cards, one per Device.
+/// The Sources behind `scope`: every Device, one Device, or the Volumes holding an Index Root.
+#[must_use]
+pub fn filter(s: &Sources, scope: &Scope) -> Sources {
+    let devices = match scope {
+        Scope::All => s.devices.clone(),
+        Scope::Device(name) => s
+            .devices
+            .iter()
+            .filter(|d| &d.name == name)
+            .cloned()
+            .collect(),
+        Scope::Root(name, root) => s
+            .devices
+            .iter()
+            .filter(|d| &d.name == name)
+            .map(|d| SourceDevice {
+                volumes: d
+                    .volumes
+                    .iter()
+                    .filter(|v| holds(v, root))
+                    .cloned()
+                    .collect(),
+                ..d.clone()
+            })
+            .collect(),
+    };
+    Sources {
+        admin: s.admin,
+        devices,
+    }
+}
+
+/// Whether a Volume holds the Index Root `root` (plain form).
+fn holds(v: &SourceVolume, root: &str) -> bool {
+    if v.index_roots.is_empty() {
+        plain_root(&v.mount_point) == root
+    } else {
+        v.index_roots.iter().any(|r| plain_root(r) == root)
+    }
+}
+
+/// The dialog's heading for `scope`.
+#[must_use]
+pub fn heading(scope: &Scope) -> String {
+    match scope {
+        Scope::All => "All locations".into(),
+        Scope::Device(d) => d.clone(),
+        Scope::Root(d, r) => format!("{r} on {d}"),
+    }
+}
+
+/// The dialog's cards, one per Device.
 #[must_use]
 pub fn cards(s: &Sources) -> Vec<DeviceCard> {
     s.devices.iter().map(device_card).collect()
@@ -248,5 +301,17 @@ mod tests {
         assert_eq!(smart(&disk), "Health: OK");
         assert_eq!(facts(&disk), "SSD");
         assert_eq!(bitrate(3_000_000), "3 Mbit/s");
+        let all = Sources {
+            admin: false,
+            devices: vec![d.clone()],
+        };
+        let one = filter(&all, &Scope::Root("nas".into(), "/b".into()));
+        assert_eq!(one.devices[0].volumes.len(), 1);
+        assert_eq!(filter(&all, &Scope::Device("pc".into())).devices.len(), 0);
+        assert_eq!(filter(&all, &Scope::All).devices[0].volumes.len(), 2);
+        assert_eq!(
+            heading(&Scope::Root("nas".into(), "/b".into())),
+            "/b on nas"
+        );
     }
 }

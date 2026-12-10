@@ -61,7 +61,6 @@ fn main_window(app: &App) {
             }
         });
     });
-    ui.on_show_sources(|| with_app(App::show_sources));
     ui.on_show_help(|| with_app(|a| a.show_help()));
     ui.on_dialog_save(|| with_app(App::dialog_save));
 }
@@ -132,14 +131,15 @@ fn sidebar(app: &App) {
     side.on_edit(|kind, index, action| with_app(move |a| a.side_edit(kind, index, &action)));
     side.on_new_filter(|| with_app(|a| a.new_dialog(Dialog::NewFilter)));
     side.on_new_bookmark(|| with_app(|a| a.new_dialog(Dialog::NewBookmark)));
+    side.on_properties(|index| with_app(move |a| a.show_properties(index)));
 }
 
 fn windows(app: &App) {
-    app.sources_ui.on_refresh(|| with_app(App::show_sources));
-    app.sources_ui
+    app.props_ui.on_refresh(|| with_app(App::refresh_sources));
+    app.props_ui
         .on_toggled(|d, v, on| with_app(move |a| a.toggle_volume(d, v, on)));
-    app.sources_ui.on_close_requested(|| {
-        with_app(|a| drop(a.sources_ui.hide()));
+    app.props_ui.on_close_requested(|| {
+        with_app(|a| drop(a.props_ui.hide()));
     });
     app.help_ui.on_close_requested(|| {
         with_app(|a| drop(a.help_ui.hide()));

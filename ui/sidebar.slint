@@ -21,6 +21,8 @@ export global SideActions {
     callback edit(kind: int, index: int, action: string);
     callback new-filter();
     callback new-bookmark();
+    // "Properties" on a Location: the Sources behind it.
+    callback properties(index: int);
 }
 
 component SideIcon inherits Path {
@@ -143,7 +145,13 @@ export component Sidebar inherits Rectangle {
             }
             Rectangle { height: 14px; }
             SectionTitle { text: "LOCATIONS"; }
-            for l in root.locations: SideButton { item: l; }
+            for l in root.locations: SideButton {
+                item: l;
+                menu(mx, my) => {
+                    root.menu-index = l.index;
+                    loc-menu.show({ x: self.absolute-position.x - root.absolute-position.x + mx, y: self.absolute-position.y - root.absolute-position.y + my });
+                }
+            }
             Rectangle { height: 14px; }
             SectionTitle { text: "BOOKMARKS"; }
             for b in root.bookmarks: SideButton {
@@ -188,6 +196,19 @@ export component Sidebar inherits Rectangle {
             MenuItem {
                 title: "Delete";
                 activated => { SideActions.edit(root.menu-kind, root.menu-index, "delete"); }
+            }
+        }
+    }
+
+    loc-menu := ContextMenuArea {
+        x: 0;
+        y: 0;
+        width: 0;
+        height: 0;
+        Menu {
+            MenuItem {
+                title: "Properties";
+                activated => { SideActions.properties(root.menu-index); }
             }
         }
     }

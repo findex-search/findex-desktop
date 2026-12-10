@@ -11,10 +11,10 @@ use crate::config::Config;
 use crate::locations::{Tree, location_tree};
 use crate::prefs::{Bookmark, UserFilter, parse_bookmarks, parse_filters};
 use crate::session::{self, Session};
-use crate::sidebar::{self, Dialog, Pick, Side};
+use crate::sidebar::{self, Dialog, Pick, Scope, Side};
 use crate::thumbs::{Done, Thumbs};
 use crate::worker::{self, Response};
-use crate::{HelpWindow, MainWindow, MenuState, ResultActions, SideActions, SourcesWindow};
+use crate::{HelpWindow, MainWindow, MenuState, PropertiesWindow, ResultActions, SideActions};
 
 /// What background threads send to the UI thread.
 pub enum Msg {
@@ -60,12 +60,14 @@ pub fn with_app(f: impl FnOnce(&mut App) + 'static) {
 
 pub struct App {
     pub ui: MainWindow,
-    pub sources_ui: SourcesWindow,
+    pub props_ui: PropertiesWindow,
     pub help_ui: HelpWindow,
     config_path: PathBuf,
     pub config: Config,
     pub session: Option<Session>,
+    /// The Sources shown in Properties (already narrowed to `scope`).
     sources: Option<Sources>,
+    scope: Scope,
     clipboard: Option<arboard::Clipboard>,
     save_timer: slint::Timer,
 }
@@ -78,12 +80,13 @@ impl App {
     pub fn install(config_path: PathBuf, config: Config) -> Result<(), slint::PlatformError> {
         let app = Self {
             ui: MainWindow::new()?,
-            sources_ui: SourcesWindow::new()?,
+            props_ui: PropertiesWindow::new()?,
             help_ui: HelpWindow::new()?,
             config_path,
             config,
             session: None,
             sources: None,
+            scope: Scope::All,
             clipboard: None,
             save_timer: slint::Timer::default(),
         };
@@ -130,7 +133,7 @@ impl App {
         self.session = None;
         self.config.token.clear();
         let _ = self.config.save(&self.config_path);
-        let _ = self.sources_ui.hide();
+        let _ = self.props_ui.hide();
         self.ui.set_rows(ModelRc::default());
         self.ui.set_login_busy(false);
         self.ui.set_login_error(why.into());
@@ -374,11 +377,25 @@ impl App {
         );
     }
 
-    pub fn show_sources(&mut self) {
+    /// "Properties" on a Location item: the Sources behind it.
+    pub fn show_properties(&mut self, index: i32) {
+        let Some(scope) = self.session.as_ref().and_then(|s| s.side.scope(index)) else {
+            return;
+        };
+        self.scope = scope;
+        self.props_ui
+            .set_heading(crate::sources::heading(&self.scope).into());
+        self.props_ui.set_devices(ModelRc::default());
+        self.sources = None;
+        self.refresh_sources();
+    }
+
+    /// Loads the Sources again for the open Properties.
+    pub fn refresh_sources(&mut self) {
         let Some(s) = &self.session else { return };
-        self.sources_ui.set_loading(true);
-        self.sources_ui.set_error("".into());
-        let _ = self.sources_ui.show();
+        self.props_ui.set_loading(true);
+        self.props_ui.set_error("".into());
+        let _ = self.props_ui.show();
         let api = s.api.clone();
         std::thread::spawn(move || post(Msg::Sources(api.sources().map_err(|e| format!("{e:#}")))));
     }
@@ -400,7 +417,7 @@ impl App {
         let Some((device_id, volume_id)) = ids else {
             return;
         };
-        self.sources_ui.set_loading(true);
+        self.props_ui.set_loading(true);
         let api = s.api.clone();
         // Change it, then reload so the switch shows what the Server now says.
         std::thread::spawn(move || {
@@ -413,20 +430,21 @@ impl App {
     }
 
     pub fn sources_loaded(&mut self, r: Result<Sources, String>) {
-        self.sources_ui.set_loading(false);
+        self.props_ui.set_loading(false);
         match r {
             Ok(data) => {
-                self.sources_ui.set_admin(data.admin);
-                self.sources_ui
-                    .set_devices(ModelRc::new(VecModel::from(crate::sources::cards(&data))));
-                self.sources_ui.set_error("".into());
+                self.props_ui.set_admin(data.admin);
+                let shown = crate::sources::filter(&data, &self.scope);
+                self.props_ui
+                    .set_devices(ModelRc::new(VecModel::from(crate::sources::cards(&shown))));
+                self.props_ui.set_error("".into());
                 if let Some(s) = &mut self.session {
                     s.side.tree = location_tree(&data.devices);
                 }
-                self.sources = Some(data);
+                self.sources = Some(shown);
                 self.refresh_side();
             }
-            Err(e) => self.sources_ui.set_error(e.into()),
+            Err(e) => self.props_ui.set_error(e.into()),
         }
     }
 

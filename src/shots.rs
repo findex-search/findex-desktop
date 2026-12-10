@@ -57,7 +57,7 @@ pub fn run(dir: &Path) -> anyhow::Result<()> {
     let tmp = std::env::temp_dir().join(format!("findex-shots-{}.json", std::process::id()));
     App::install(tmp, config)?;
     let w = |i: usize| windows.borrow().get(i).cloned();
-    let (Some(main), Some(sources), Some(help)) = (w(0), w(1), w(2)) else {
+    let (Some(main), Some(props), Some(help)) = (w(0), w(1), w(2)) else {
         anyhow::bail!("windows missing");
     };
     with_app(|a| {
@@ -71,7 +71,7 @@ pub fn run(dir: &Path) -> anyhow::Result<()> {
     for (scheme, tag) in [(1, "dark"), (2, "light")] {
         with_app(move |a| {
             a.ui.invoke_set_scheme(scheme);
-            a.sources_ui.invoke_set_scheme(scheme);
+            a.props_ui.invoke_set_scheme(scheme);
             a.help_ui.invoke_set_scheme(scheme);
             a.ui.set_selected(3);
         });
@@ -79,7 +79,7 @@ pub fn run(dir: &Path) -> anyhow::Result<()> {
         // Right-click a Result: its menu.
         click(&main, 400.0, 88.0 + 30.0 * 5.5, PointerEventButton::Right);
         snap(&main, 1280, 760, &dir.join(format!("menu-{tag}.png")))?;
-        click(&main, 1200.0, 40.0, PointerEventButton::Left);
+        click(&main, 640.0, 745.0, PointerEventButton::Left);
         // Grid with thumbnails.
         with_app(|a| {
             if let Some(s) = &mut a.session {
@@ -111,16 +111,38 @@ pub fn run(dir: &Path) -> anyhow::Result<()> {
         // A narrow window: everything must still fit.
         snap(&main, 640, 400, &dir.join(format!("narrow-{tag}.png")))?;
 
-        with_app(|a| {
-            a.show_sources();
-            a.sources_loaded(Ok(sources_fixture()));
-        });
-        snap(&sources, 820, 640, &dir.join(format!("sources-{tag}.png")))?;
+        // Properties of each Location level: all, a Device, an Index Root (item indexes as in
+        // the sidebar: 0 all, 1 laptop, 2 C:\, 3 D:\Games, 4 D:\Media, 5 nas, 6 phone).
+        for (index, level) in [(0, "all"), (1, "device"), (3, "root")] {
+            // Right-click the Location item: its menu.
+            if index == 1 {
+                // Back to full size first (the narrow shot hid the sidebar).
+                snap(&main, 1280, 760, &dir.join(format!("main-{tag}.png")))?;
+                click(&main, 80.0, 491.0, PointerEventButton::Right);
+                snap(
+                    &main,
+                    1280,
+                    760,
+                    &dir.join(format!("location-menu-{tag}.png")),
+                )?;
+                click(&main, 640.0, 745.0, PointerEventButton::Left);
+            }
+            with_app(move |a| {
+                a.show_properties(index);
+                a.sources_loaded(Ok(sources_fixture()));
+            });
+            snap(
+                &props,
+                820,
+                640,
+                &dir.join(format!("props-{level}-{tag}.png")),
+            )?;
+        }
         snap(
-            &sources,
+            &props,
             460,
             300,
-            &dir.join(format!("sources-small-{tag}.png")),
+            &dir.join(format!("props-small-{tag}.png")),
         )?;
         with_app(|a| a.show_help());
         snap(&help, 780, 660, &dir.join(format!("help-{tag}.png")))?;

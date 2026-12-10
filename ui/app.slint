@@ -8,7 +8,7 @@ import { ResultsTable, ResultsGrid, Row, Column, ColumnChoice, MenuState, Result
 import { EditDialog } from "dialogs.slint";
 
 export { Row, Column, ColumnChoice, MenuState, ResultActions, SideItem, SideActions }
-export { SourcesWindow, DeviceCard, VolumeCard } from "sources.slint";
+export { PropertiesWindow, DeviceCard, VolumeCard } from "properties.slint";
 export { HelpWindow, HelpRow } from "help.slint";
 
 component BarButton inherits Rectangle {
@@ -90,7 +90,6 @@ export component MainWindow inherits Window {
     callback resize-column(index: int, width: length);
     callback rows-shown(first: int, last: int);
     callback toggle-grid();
-    callback show-sources();
     callback show-help();
     callback logout();
     callback load-all();
@@ -213,11 +212,6 @@ export component MainWindow inherits Window {
                         }
                     }
                     Rectangle { width: 6px; }
-                    BarButton {
-                        text: "Sources";
-                        tip: "Devices, Volumes and disks";
-                        clicked => { root.show-sources(); }
-                    }
                     BarButton {
                         text: root.grid ? "Details" : "Thumbnails";
                         tip: "Switch between the details table and thumbnails";

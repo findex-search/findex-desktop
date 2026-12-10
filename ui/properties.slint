@@ -1,4 +1,5 @@
-// The Sources window: every Device with its state and Volumes (capacity, disk, SMART).
+// The Properties dialog of a Location: the Devices and Volumes behind it (state, capacity,
+// disk, SMART, "In search").
 
 import { Button, ScrollView, Spinner, Switch } from "std-widgets.slint";
 import { Palette } from "std-widgets.slint";
@@ -207,7 +208,9 @@ component DeviceView inherits Rectangle {
     }
 }
 
-export component SourcesWindow inherits Window {
+export component PropertiesWindow inherits Window {
+    // What the dialog is about ("All locations", a Device, an Index Root).
+    in property <string> heading;
     in property <[DeviceCard]> devices;
     in property <bool> admin;
     in property <bool> loading;
@@ -221,7 +224,7 @@ export component SourcesWindow inherits Window {
         Palette.color-scheme = scheme == 1 ? ColorScheme.dark : scheme == 2 ? ColorScheme.light : ColorScheme.unknown;
     }
 
-    title: "findex – Sources";
+    title: "Properties – " + root.heading;
     preferred-width: 780px;
     preferred-height: 600px;
     min-width: 420px;
@@ -243,8 +246,9 @@ export component SourcesWindow inherits Window {
                 VerticalLayout {
                     horizontal-stretch: 1;
                     Text {
-                        text: "Sources";
+                        text: root.heading;
                         font-size: 20px;
+                        overflow: elide;
                         font-weight: 600;
                         color: Theme.text;
                     }

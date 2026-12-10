@@ -36,6 +36,16 @@ pub enum Dialog {
     EditBookmark(usize),
 }
 
+/// What a Location item stands for (its Properties show the Sources behind it).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum Scope {
+    #[default]
+    All,
+    Device(String),
+    /// A Device and one of its Index Roots (plain form).
+    Root(String, String),
+}
+
 /// What the user picked, for the search to apply.
 pub enum Pick {
     Filter(String),
@@ -48,6 +58,8 @@ pub struct Side {
     pub tree: Tree,
     /// The Location items' Query fragments, by item index.
     locations: Vec<String>,
+    /// The Location items' scopes, by item index.
+    scopes: Vec<Scope>,
     pub bookmarks: Vec<Bookmark>,
     pub filters: Vec<UserFilter>,
     pub error: String,
@@ -85,6 +97,7 @@ impl Side {
         ui.set_filters(model(filters));
 
         self.locations = vec![String::new()];
+        self.scopes = vec![Scope::All];
         let mut locs = vec![SideItem {
             icon: 1,
             ..item("All locations", "", LOCATION, 0, location.is_empty())
@@ -96,6 +109,7 @@ impl Side {
                 ..item(device, &q, LOCATION, self.locations.len(), location == q)
             });
             self.locations.push(q);
+            self.scopes.push(Scope::Device(device.clone()));
             if roots.len() > 1 {
                 for r in roots {
                     let q = location_query(device, Some(r));
@@ -105,6 +119,7 @@ impl Side {
                         ..item(r, &q, LOCATION, self.locations.len(), location == q)
                     });
                     self.locations.push(q);
+                    self.scopes.push(Scope::Root(device.clone(), r.clone()));
                 }
             }
         }
@@ -144,6 +159,14 @@ impl Side {
             BOOKMARK => self.bookmarks.get(i).cloned().map(Pick::Bookmark),
             _ => None,
         }
+    }
+
+    /// The scope of a Location item.
+    #[must_use]
+    pub fn scope(&self, index: i32) -> Option<Scope> {
+        usize::try_from(index)
+            .ok()
+            .and_then(|i| self.scopes.get(i).cloned())
     }
 
     /// Opens the dialog: `edit` a user Filter or Bookmark, or a new one.
