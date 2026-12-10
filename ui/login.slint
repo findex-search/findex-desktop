@@ -1,0 +1,116 @@
+// The login card: Server, user name and password, traded once for an API Token.
+
+import { Button, LineEdit, Spinner } from "std-widgets.slint";
+import { Theme, Logo } from "theme.slint";
+
+component Field inherits VerticalLayout {
+    in property <string> label;
+    spacing: 6px;
+    Text {
+        text: root.label;
+        font-size: 12px;
+        color: Theme.text-dim;
+    }
+    @children
+}
+
+export component Login inherits Rectangle {
+    in-out property <string> server;
+    in-out property <string> user;
+    in-out property <string> password;
+    in property <bool> busy;
+    in property <string> error;
+    callback submit();
+
+    public function focus-first() {
+        if root.server == "" { server-edit.focus(); } else { user-edit.focus(); }
+    }
+
+    background: Theme.window;
+
+    // Clicks on the backdrop don't reach anything below.
+    TouchArea { }
+
+    Rectangle {
+        width: min(400px, root.width - 32px);
+        height: card.preferred-height;
+        border-radius: 8px;
+        background: Theme.card;
+        border-width: 1px;
+        border-color: Theme.stroke;
+        drop-shadow-blur: 24px;
+        drop-shadow-offset-y: 4px;
+        drop-shadow-color: #0000002a;
+
+        card := VerticalLayout {
+            padding: 32px;
+            spacing: 18px;
+            HorizontalLayout {
+                spacing: 10px;
+                alignment: start;
+                Logo { y: (parent.height - self.height) / 2; }
+                Text {
+                    text: "findex";
+                    font-size: 24px;
+                    font-weight: 600;
+                    color: Theme.text;
+                    vertical-alignment: center;
+                }
+            }
+            Text {
+                text: "Log in once; findex keeps an API Token, never your password.";
+                wrap: word-wrap;
+                font-size: 13px;
+                color: Theme.text-dim;
+            }
+            Field {
+                label: "Server";
+                server-edit := LineEdit {
+                    text <=> root.server;
+                    placeholder-text: "https://findex.example/";
+                    enabled: !root.busy;
+                    accepted => { user-edit.focus(); }
+                }
+            }
+            Field {
+                label: "User";
+                user-edit := LineEdit {
+                    text <=> root.user;
+                    enabled: !root.busy;
+                    accepted => { password-edit.focus(); }
+                }
+            }
+            Field {
+                label: "Password";
+                password-edit := LineEdit {
+                    text <=> root.password;
+                    input-type: InputType.password;
+                    enabled: !root.busy;
+                    accepted => { root.submit(); }
+                }
+            }
+            HorizontalLayout {
+                spacing: 12px;
+                Button {
+                    text: root.busy ? "Logging in…" : "Log in";
+                    primary: true;
+                    enabled: !root.busy && root.server != "" && root.user != "";
+                    horizontal-stretch: 1;
+                    clicked => { root.submit(); }
+                }
+                if root.busy: Spinner {
+                    indeterminate: true;
+                    width: 24px;
+                    height: 24px;
+                    y: (parent.height - self.height) / 2;
+                }
+            }
+            if root.error != "": Text {
+                text: root.error;
+                color: Theme.danger;
+                wrap: word-wrap;
+                font-size: 13px;
+            }
+        }
+    }
+}

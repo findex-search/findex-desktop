@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
     /// `https://findex.example/`
@@ -14,6 +14,8 @@ pub struct Config {
     pub token: String,
     /// Visible result columns (keys of `columns::Col`); empty = the defaults.
     pub columns: Vec<String>,
+    /// Column widths in logical pixels, by column key (dragged header edges).
+    pub widths: std::collections::BTreeMap<String, f32>,
 }
 
 impl Config {
@@ -64,6 +66,7 @@ mod tests {
             server: "https://findex.example/".into(),
             token: "fdx_x".into(),
             columns: vec!["name".into()],
+            widths: [("name".to_owned(), 320.0)].into(),
         };
         c.save(&p)?;
         assert_eq!(Config::load(&p), c);

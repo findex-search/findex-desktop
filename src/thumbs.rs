@@ -1,18 +1,16 @@
-//! Thumbnails for the grid view: fetched from the Server by a few worker threads, decoded off the
-//! UI thread, uploaded as textures, and kept in a bounded cache (oldest dropped first).
+//! Thumbnails for the grid view: fetched from the Server by a few worker threads and decoded off
+//! the UI thread; the UI turns the pixels into images (kept in [`crate::hits::Hits`]).
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
-use eframe::egui;
+use slint::{Rgba8Pixel, SharedPixelBuffer};
 
 use crate::api::{Api, Hit, Thumb};
 
 /// Long-side size asked from the Server.
 pub const SIZE: u32 = 256;
-/// Textures kept; about 256 KB each at 256 px.
-const CAP: usize = 600;
 /// Parallel fetches (the Agent rate-limits per minute; a few at once fill a screen quickly).
 const WORKERS: usize = 4;
 /// A "not now" answer is retried after this.
@@ -28,67 +26,71 @@ pub fn has_thumbnail(h: &Hit) -> bool {
     !h.folder && IMAGES.contains(&crate::columns::extension(&h.name).as_str())
 }
 
+/// Decoded pixels, ready to become a `slint::Image` on the UI thread.
+pub type Pixels = SharedPixelBuffer<Rgba8Pixel>;
+
+/// A finished fetch: the Entry's id, its pixels (if any), and whether to ask again later.
+pub struct Done {
+    pub key: Vec<i64>,
+    pub pixels: Option<Pixels>,
+    pub later: bool,
+}
+
 enum Slot {
     Loading,
-    Ready(egui::TextureHandle),
     None,
     Later(Instant),
 }
 
-type Key = Vec<i64>;
-
 pub struct Thumbs {
-    slots: HashMap<Key, Slot>,
-    order: VecDeque<Key>,
+    slots: HashMap<Vec<i64>, Slot>,
     /// Requests for the workers (newest first is what's on screen).
     queue: Arc<Mutex<VecDeque<Hit>>>,
     wake: mpsc::Sender<()>,
-    done: mpsc::Receiver<(Key, Option<egui::ColorImage>, bool)>,
 }
 
 impl Thumbs {
-    pub fn new(api: &Api, ctx: &egui::Context) -> Self {
+    /// Starts the workers; `deliver` hands each finished fetch to the UI.
+    pub fn new(api: &Api, deliver: impl Fn(Done) + Send + Sync + 'static) -> Self {
         let queue: Arc<Mutex<VecDeque<Hit>>> = Arc::new(Mutex::new(VecDeque::new()));
         let (wake_tx, wake_rx) = mpsc::channel::<()>();
         let wake_rx = Arc::new(Mutex::new(wake_rx));
-        let (done_tx, done) = mpsc::channel();
+        let deliver = Arc::new(deliver);
         for _ in 0..WORKERS {
-            let (api, queue, wake_rx, done_tx, ctx) = (
+            let (api, queue, wake_rx, deliver) = (
                 api.clone(),
                 Arc::clone(&queue),
                 Arc::clone(&wake_rx),
-                done_tx.clone(),
-                ctx.clone(),
+                Arc::clone(&deliver),
             );
             std::thread::spawn(move || {
                 loop {
                     let next = queue.lock().ok().and_then(|mut q| q.pop_front());
                     let Some(hit) = next else {
-                        // Sleep until new work arrives.
+                        // Sleep until new work arrives; ends when the UI drops its sender.
                         let got = wake_rx.lock().map(|rx| rx.recv());
                         if !matches!(got, Ok(Ok(()))) {
                             return;
                         }
                         continue;
                     };
-                    let (image, later) = match api.thumbnail(&hit, SIZE) {
+                    let (pixels, later) = match api.thumbnail(&hit, SIZE) {
                         Ok(Thumb::Image(bytes)) => (decode(&bytes), false),
                         Ok(Thumb::None) => (None, false),
                         Ok(Thumb::Later) | Err(_) => (None, true),
                     };
-                    if done_tx.send((hit.id.clone(), image, later)).is_err() {
-                        return;
-                    }
-                    ctx.request_repaint();
+                    deliver(Done {
+                        key: hit.id.clone(),
+                        pixels,
+                        later,
+                    });
                 }
             });
         }
         Self {
             slots: HashMap::new(),
-            order: VecDeque::new(),
             queue,
             wake: wake_tx,
-            done,
         }
     }
 
@@ -104,51 +106,50 @@ impl Thumbs {
         }
     }
 
-    /// Takes finished fetches and turns them into textures.
-    pub fn receive(&mut self, ctx: &egui::Context) {
-        while let Ok((key, image, later)) = self.done.try_recv() {
-            let slot = match image {
-                Some(img) => Slot::Ready(ctx.load_texture(
-                    format!("thumb-{key:?}"),
-                    img,
-                    egui::TextureOptions::LINEAR,
-                )),
-                None if later => Slot::Later(Instant::now()),
-                None => Slot::None,
-            };
-            self.slots.insert(key.clone(), slot);
-            self.order.push_back(key);
-            while self.order.len() > CAP {
-                if let Some(old) = self.order.pop_front() {
-                    self.slots.remove(&old);
-                }
+    /// Records a finished fetch that brought no image.
+    pub fn finished(&mut self, done: &Done) {
+        if done.pixels.is_some() {
+            self.slots.remove(&done.key);
+        } else if done.later {
+            self.slots
+                .insert(done.key.clone(), Slot::Later(Instant::now()));
+        } else {
+            self.slots.insert(done.key.clone(), Slot::None);
+        }
+    }
+
+    /// Asks for thumbnails of the Results on screen that don't have one yet.
+    pub fn request(&mut self, hits: &[Hit], has_image: impl Fn(&[i64]) -> bool) {
+        let mut asked = false;
+        // Reversed, so the first tile on screen ends up first in the queue.
+        for hit in hits.iter().rev() {
+            if !has_thumbnail(hit) || hit.id.len() != 3 || has_image(&hit.id) {
+                continue;
+            }
+            match self.slots.get(&hit.id) {
+                Some(Slot::Loading | Slot::None) => continue,
+                Some(Slot::Later(at)) if at.elapsed() < RETRY => continue,
+                _ => {}
+            }
+            self.slots.insert(hit.id.clone(), Slot::Loading);
+            if let Ok(mut q) = self.queue.lock() {
+                q.push_front(hit.clone());
+            }
+            asked = true;
+        }
+        if asked {
+            for _ in 0..WORKERS {
+                let _ = self.wake.send(());
             }
         }
     }
-
-    /// The texture for `hit`, asking for it if needed; `None` while loading or without one.
-    pub fn get(&mut self, hit: &Hit) -> Option<egui::TextureHandle> {
-        if !has_thumbnail(hit) || hit.id.len() != 3 {
-            return None;
-        }
-        match self.slots.get(&hit.id) {
-            Some(Slot::Ready(t)) => return Some(t.clone()),
-            Some(Slot::Loading | Slot::None) => return None,
-            Some(Slot::Later(at)) if at.elapsed() < RETRY => return None,
-            _ => {}
-        }
-        self.slots.insert(hit.id.clone(), Slot::Loading);
-        if let Ok(mut q) = self.queue.lock() {
-            // On-screen tiles first.
-            q.push_front(hit.clone());
-        }
-        let _ = self.wake.send(());
-        None
-    }
 }
 
-fn decode(bytes: &[u8]) -> Option<egui::ColorImage> {
+fn decode(bytes: &[u8]) -> Option<Pixels> {
     let img = image::load_from_memory(bytes).ok()?.to_rgba8();
-    let size = [img.width() as usize, img.height() as usize];
-    Some(egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw()))
+    Some(SharedPixelBuffer::clone_from_slice(
+        img.as_raw(),
+        img.width(),
+        img.height(),
+    ))
 }

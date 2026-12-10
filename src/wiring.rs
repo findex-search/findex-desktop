@@ -1,0 +1,147 @@
+//! Connects the windows' callbacks to the [`App`]. Every handler goes through [`with_app`], so it
+//! runs on the UI thread with the App borrowed once.
+
+use slint::ComponentHandle as _;
+
+use crate::app::{App, globals, menu_state, with_app};
+use crate::session::TYPING;
+use crate::sidebar::Dialog;
+
+pub fn connect(app: &App) {
+    main_window(app);
+    results(app);
+    sidebar(app);
+    windows(app);
+}
+
+fn main_window(app: &App) {
+    let ui = &app.ui;
+    ui.on_login(|| with_app(App::login));
+    ui.on_logout(|| with_app(|a| a.logout("")));
+    ui.on_edited(|text| {
+        with_app(move |a| {
+            let Some(s) = &mut a.session else { return };
+            s.query = text.to_string();
+            // Search once typing pauses.
+            s.typing.start(slint::TimerMode::SingleShot, TYPING, || {
+                with_app(App::search_now);
+            });
+        });
+    });
+    ui.on_clear_query(|| {
+        with_app(|a| {
+            if let Some(s) = &mut a.session {
+                s.query.clear();
+                a.ui.set_query("".into());
+            }
+            a.search_now();
+        });
+    });
+    ui.on_search_now(|| with_app(App::search_now));
+    ui.on_home(|| {
+        with_app(|a| {
+            if let Some(s) = &mut a.session {
+                s.home(&a.ui);
+            }
+            a.refresh_side();
+        });
+    });
+    ui.on_toggle_grid(|| {
+        with_app(|a| {
+            if let Some(s) = &mut a.session {
+                let grid = !s.grid;
+                s.set_grid(&a.ui, grid);
+            }
+        });
+    });
+    ui.on_load_all(|| {
+        with_app(|a| {
+            if let Some(s) = &mut a.session {
+                s.load_all(&a.ui);
+            }
+        });
+    });
+    ui.on_show_sources(|| with_app(App::show_sources));
+    ui.on_show_help(|| with_app(|a| a.show_help()));
+    ui.on_dialog_save(|| with_app(App::dialog_save));
+}
+
+fn results(app: &App) {
+    let ui = &app.ui;
+    ui.on_sort_by(|key| {
+        with_app(move |a| {
+            if let Some(s) = &mut a.session {
+                s.sort_by(&a.ui, key);
+            }
+        });
+    });
+    ui.on_toggle_column(|key| {
+        with_app(move |a| {
+            let changed = a
+                .session
+                .as_mut()
+                .is_some_and(|s| s.toggle_column(&a.ui, key));
+            if changed {
+                a.save_columns_soon();
+            }
+        });
+    });
+    ui.on_resize_column(|index, width| {
+        with_app(move |a| {
+            if let Some(s) = &mut a.session {
+                s.resize_column(&a.ui, index, width);
+                a.save_columns_soon();
+            }
+        });
+    });
+    ui.on_rows_shown(|first, last| {
+        with_app(move |a| {
+            if let Some(s) = &mut a.session {
+                s.on_visible(&a.ui, first, last);
+            }
+        });
+    });
+    ui.on_selection_changed(|_| {
+        with_app(|a| {
+            if let Some(s) = &mut a.session {
+                s.showing_message = false;
+                s.show_middle(&a.ui);
+            }
+        });
+    });
+    ui.on_copy_selected(|| {
+        with_app(|a| {
+            let row = a.ui.get_selected();
+            a.act(row, "copy-path");
+        });
+    });
+    ui.on_open_folder_selected(|| {
+        with_app(|a| {
+            let row = a.ui.get_selected();
+            a.act(row, "folder");
+        });
+    });
+    let (actions, _) = globals(ui);
+    actions.on_act(|row, action| with_app(move |a| a.act(row, &action)));
+    actions.on_prepare_menu(menu_state);
+}
+
+fn sidebar(app: &App) {
+    let (_, side) = globals(&app.ui);
+    side.on_pick(|kind, index| with_app(move |a| a.pick(kind, index)));
+    side.on_edit(|kind, index, action| with_app(move |a| a.side_edit(kind, index, &action)));
+    side.on_new_filter(|| with_app(|a| a.new_dialog(Dialog::NewFilter)));
+    side.on_new_bookmark(|| with_app(|a| a.new_dialog(Dialog::NewBookmark)));
+}
+
+fn windows(app: &App) {
+    app.sources_ui.on_refresh(|| with_app(App::show_sources));
+    app.sources_ui
+        .on_toggled(|d, v, on| with_app(move |a| a.toggle_volume(d, v, on)));
+    app.sources_ui.on_close_requested(|| {
+        with_app(|a| drop(a.sources_ui.hide()));
+    });
+    app.help_ui.on_close_requested(|| {
+        with_app(|a| drop(a.help_ui.hide()));
+    });
+}

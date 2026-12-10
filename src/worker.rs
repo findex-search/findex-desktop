@@ -24,13 +24,9 @@ pub struct Response {
     pub millis: u128,
 }
 
-/// Starts the worker; `repaint` wakes the UI after each answer.
-pub fn start(
-    api: Api,
-    repaint: impl Fn() + Send + 'static,
-) -> (mpsc::Sender<Request>, mpsc::Receiver<Response>) {
+/// Starts the worker; `deliver` hands each answer to the UI.
+pub fn start(api: Api, deliver: impl Fn(Response) + Send + 'static) -> mpsc::Sender<Request> {
     let (tx, rx) = mpsc::channel::<Request>();
-    let (out_tx, out_rx) = mpsc::channel();
     std::thread::spawn(move || {
         while let Ok(mut req) = rx.recv() {
             // Skip to the newest request.
@@ -50,11 +46,8 @@ pub fn start(
                 unauthorized,
                 millis: started.elapsed().as_millis(),
             };
-            if out_tx.send(resp).is_err() {
-                return;
-            }
-            repaint();
+            deliver(resp);
         }
     });
-    (tx, out_rx)
+    tx
 }

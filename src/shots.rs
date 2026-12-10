@@ -1,0 +1,381 @@
+//! `findex-search --screenshots <dir>` (feature `shots`): renders every window with fixture data
+//! through Slint's software renderer into PNGs, dark and light, for visual checks without a
+//! display or a Server.
+
+use std::cell::RefCell;
+use std::path::Path;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+use slint::platform::{Platform, PointerEventButton, WindowAdapter, WindowEvent};
+use slint::{LogicalPosition, PhysicalSize, Rgb8Pixel};
+
+use crate::api::{Counts, Disk, Hit, Page, SourceDevice, SourceVolume, Sources};
+use crate::app::{App, Msg, with_app};
+use crate::config::Config;
+use crate::prefs::{Bookmark, UserFilter};
+use crate::thumbs::Done;
+use crate::worker::Response;
+
+type Windows = Rc<RefCell<Vec<Rc<MinimalSoftwareWindow>>>>;
+
+struct Shots {
+    windows: Windows,
+    start: Instant,
+}
+
+impl Platform for Shots {
+    fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
+        let w = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        self.windows.borrow_mut().push(Rc::clone(&w));
+        Ok(w)
+    }
+
+    fn duration_since_start(&self) -> Duration {
+        self.start.elapsed()
+    }
+}
+
+/// Renders the scenes into `dir`.
+///
+/// # Errors
+/// The platform can't be set or a PNG can't be written.
+pub fn run(dir: &Path) -> anyhow::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    let windows: Windows = Rc::default();
+    slint::platform::set_platform(Box::new(Shots {
+        windows: Rc::clone(&windows),
+        start: Instant::now(),
+    }))
+    .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let config = Config {
+        server: "https://findex.example/".into(),
+        token: "fdx_fixture".into(),
+        ..Config::default()
+    };
+    let tmp = std::env::temp_dir().join(format!("findex-shots-{}.json", std::process::id()));
+    App::install(tmp, config)?;
+    let w = |i: usize| windows.borrow().get(i).cloned();
+    let (Some(main), Some(sources), Some(help)) = (w(0), w(1), w(2)) else {
+        anyhow::bail!("windows missing");
+    };
+    with_app(|a| {
+        a.start(false);
+        a.handle(Msg::Search(response(2000, 1)));
+        a.handle(Msg::Tree(crate::locations::location_tree(
+            &sources_fixture().devices,
+        )));
+        a.handle(Msg::Prefs(bookmarks(), filters()));
+    });
+    for (scheme, tag) in [(1, "dark"), (2, "light")] {
+        with_app(move |a| {
+            a.ui.invoke_set_scheme(scheme);
+            a.sources_ui.invoke_set_scheme(scheme);
+            a.help_ui.invoke_set_scheme(scheme);
+            a.ui.set_selected(3);
+        });
+        snap(&main, 1280, 760, &dir.join(format!("main-{tag}.png")))?;
+        // Right-click a Result: its menu.
+        click(&main, 400.0, 88.0 + 30.0 * 5.5, PointerEventButton::Right);
+        snap(&main, 1280, 760, &dir.join(format!("menu-{tag}.png")))?;
+        click(&main, 1200.0, 40.0, PointerEventButton::Left);
+        // Grid with thumbnails.
+        with_app(|a| {
+            if let Some(s) = &mut a.session {
+                s.set_grid(&a.ui, true);
+                s.on_visible(&a.ui, 0, 40);
+                for i in 0..40 {
+                    if let Some(h) = s.hits.get(i)
+                        && crate::thumbs::has_thumbnail(&h)
+                    {
+                        s.thumb(Done {
+                            key: h.id.clone(),
+                            pixels: Some(gradient(i)),
+                            later: false,
+                        });
+                    }
+                }
+            }
+        });
+        snap(&main, 1280, 760, &dir.join(format!("grid-{tag}.png")))?;
+        with_app(|a| {
+            if let Some(s) = &mut a.session {
+                s.set_grid(&a.ui, false);
+            }
+            a.new_dialog(crate::sidebar::Dialog::NewFilter);
+            a.ui.set_dialog_a("Design".into());
+        });
+        snap(&main, 1100, 700, &dir.join(format!("dialog-{tag}.png")))?;
+        with_app(|a| a.ui.set_dialog_open(false));
+        // A narrow window: everything must still fit.
+        snap(&main, 640, 400, &dir.join(format!("narrow-{tag}.png")))?;
+
+        with_app(|a| {
+            a.show_sources();
+            a.sources_loaded(Ok(sources_fixture()));
+        });
+        snap(&sources, 820, 640, &dir.join(format!("sources-{tag}.png")))?;
+        snap(
+            &sources,
+            460,
+            300,
+            &dir.join(format!("sources-small-{tag}.png")),
+        )?;
+        with_app(|a| a.show_help());
+        snap(&help, 780, 660, &dir.join(format!("help-{tag}.png")))?;
+    }
+    with_app(|a| a.logout("wrong user name or password"));
+    for (scheme, tag) in [(1, "dark"), (2, "light")] {
+        with_app(move |a| a.ui.invoke_set_scheme(scheme));
+        snap(&main, 1100, 700, &dir.join(format!("login-{tag}.png")))?;
+    }
+    Ok(())
+}
+
+fn click(w: &MinimalSoftwareWindow, x: f32, y: f32, button: PointerEventButton) {
+    let position = LogicalPosition::new(x, y);
+    w.window()
+        .dispatch_event(WindowEvent::PointerMoved { position });
+    w.window()
+        .dispatch_event(WindowEvent::PointerPressed { position, button });
+    w.window()
+        .dispatch_event(WindowEvent::PointerReleased { position, button });
+}
+
+fn snap(w: &MinimalSoftwareWindow, width: u32, height: u32, path: &Path) -> anyhow::Result<()> {
+    w.window().set_size(PhysicalSize::new(width, height));
+    // A few passes so layouts, timers and changed-callbacks settle.
+    for _ in 0..4 {
+        slint::platform::update_timers_and_animations();
+        w.request_redraw();
+        let mut sink = vec![Rgb8Pixel::default(); (width * height) as usize];
+        w.draw_if_needed(|r| {
+            r.render(&mut sink, width as usize);
+        });
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    let mut buf = vec![Rgb8Pixel::default(); (width * height) as usize];
+    w.request_redraw();
+    w.draw_if_needed(|r| {
+        r.render(&mut buf, width as usize);
+    });
+    let raw: Vec<u8> = buf.iter().flat_map(|p| [p.r, p.g, p.b]).collect();
+    let img = image::RgbImage::from_raw(width, height, raw)
+        .ok_or_else(|| anyhow::anyhow!("bad buffer size"))?;
+    img.save(path)?;
+    println!("{}", path.display());
+    Ok(())
+}
+
+fn gradient(seed: usize) -> crate::thumbs::Pixels {
+    let (w, h) = (240u32, 160u32);
+    let mut px = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(w, h);
+    let hue = u8::try_from(seed * 37 % 200).unwrap_or(0);
+    for (i, p) in px.make_mut_slice().iter_mut().enumerate() {
+        let x = u32::try_from(i).unwrap_or(0) % w;
+        let y = u32::try_from(i).unwrap_or(0) / w;
+        *p = slint::Rgba8Pixel {
+            r: hue.saturating_add(u8::try_from(x / 4).unwrap_or(0)),
+            g: u8::try_from(80 + y / 2).unwrap_or(0),
+            b: 255u8.saturating_sub(hue),
+            a: 255,
+        };
+    }
+    px
+}
+
+const NAMES: &[&str] = &[
+    "Holiday 2024",
+    "IMG_2041.jpg",
+    "Quarterly report final.docx",
+    "invoice-0042.pdf",
+    "Projects",
+    "theme-song.mp3",
+    "screenshot 2026-11-30 at 10.12.55.png",
+    "setup.exe",
+    "notes.md",
+    "a very long file name that goes on and on to test how the table elides long names.txt",
+    "backup.tar.gz",
+    "DSC_0001.JPG",
+    "Cargo.toml",
+    "wallpaper.webp",
+    "movie.mkv",
+];
+
+fn hit(i: usize) -> Hit {
+    let name = NAMES[i % NAMES.len()];
+    let (device, parent, vol) = match i % 3 {
+        0 => (
+            "laptop",
+            format!(r"C:\Users\alex\Documents\Folder {}", i / 3),
+            Some(r"\\?\Volume{0a1b2c3d-0000-4000-8000-000000000001}\Users\alex".to_owned()),
+        ),
+        1 => ("nas", format!("/mnt/pool/media/set-{}", i / 3), None),
+        _ => ("phone", "/storage/emulated/0/DCIM/Camera".to_owned(), None),
+    };
+    let folder = !name.contains('.');
+    let size = (!folder).then_some(i64::try_from(i * 7919 * 1031 % 9_000_000_000).unwrap_or(0));
+    Hit {
+        id: vec![1, 2, i64::try_from(i).unwrap_or(0)],
+        name: name.to_owned(),
+        parent_path: parent,
+        device: device.to_owned(),
+        folder,
+        size,
+        date_modified_ns: Some(
+            1_765_000_000_000_000_000 + i64::try_from(i).unwrap_or(0) * 3_600_000_000_000,
+        ),
+        availability: if device == "phone" {
+            "offline"
+        } else {
+            "online"
+        }
+        .into(),
+        volume_parent_path: vol,
+    }
+}
+
+fn response(n: usize, generation: u64) -> Response {
+    let results: Vec<Hit> = (0..n.min(500)).map(hit).collect();
+    Response {
+        generation,
+        append: false,
+        page: Ok(Page {
+            total: n as u64,
+            results,
+            matched: Counts {
+                items: n as u64,
+                folders: 120,
+                size: 734_003_200_000,
+            },
+            indexed: Counts {
+                items: 3_097_849,
+                folders: 210_311,
+                size: 9_100_000_000_000,
+            },
+        }),
+        unauthorized: false,
+        millis: 14,
+    }
+}
+
+fn bookmarks() -> Vec<Bookmark> {
+    vec![
+        Bookmark {
+            name: "Big videos".into(),
+            query: "size:>1gb".into(),
+            filter: "video:".into(),
+            location: String::new(),
+        },
+        Bookmark {
+            name: "Phone photos".into(),
+            query: String::new(),
+            filter: "image:".into(),
+            location: "device:phone".into(),
+        },
+    ]
+}
+
+fn filters() -> Vec<UserFilter> {
+    vec![UserFilter {
+        name: "Design".into(),
+        search: "ext:psd;ai;fig".into(),
+    }]
+}
+
+fn disk(total: u64, free: u64, model: &str, health: &str) -> Disk {
+    Disk {
+        label: Some("Data".into()),
+        total_bytes: Some(total),
+        free_bytes: Some(free),
+        model: Some(model.into()),
+        serial: Some("S0000000000X".into()),
+        firmware: Some("1.0".into()),
+        bus: Some("nvme".into()),
+        rotational: Some(false),
+        health: Some(health.into()),
+        temperature_c: Some(41),
+        power_on_hours: Some(12_034),
+        power_cycles: Some(812),
+        wear_percent: Some(3),
+        device: Some(model.into()),
+        ..Disk::default()
+    }
+}
+
+fn sources_fixture() -> Sources {
+    let vol = |id: i64, mount: &str, roots: &[&str], d: Option<Disk>, hidden: bool| SourceVolume {
+        volume_id: id,
+        mount_point: mount.into(),
+        index_roots: roots.iter().map(|r| (*r).to_owned()).collect(),
+        filesystem: Some("NTFS".into()),
+        items: 1_234_567,
+        folders: 80_000,
+        size: 512_000_000_000,
+        hidden,
+        disk: d,
+        last_synced_ns: None,
+    };
+    let now = Some(1_765_400_000_000_000_000);
+    Sources {
+        admin: true,
+        devices: vec![
+            SourceDevice {
+                id: 1,
+                name: "laptop".into(),
+                owner: "alex".into(),
+                state: "online".into(),
+                rate_bps: None,
+                last_seen_ns: now,
+                last_synced_ns: now,
+                volumes: vec![
+                    vol(
+                        1,
+                        r"C:\",
+                        &[r"\\?\C:\"],
+                        Some(disk(
+                            1_000_000_000_000,
+                            310_000_000_000,
+                            "Example NVMe 1TB",
+                            "ok",
+                        )),
+                        false,
+                    ),
+                    vol(
+                        2,
+                        r"D:\",
+                        &[r"\\?\D:\Games\", r"\\?\D:\Media\"],
+                        Some(disk(
+                            2_000_000_000_000,
+                            90_000_000_000,
+                            "Example SSD 2TB",
+                            "failing",
+                        )),
+                        false,
+                    ),
+                ],
+            },
+            SourceDevice {
+                id: 2,
+                name: "nas".into(),
+                owner: "alex".into(),
+                state: "sending".into(),
+                rate_bps: Some(84_000_000),
+                last_seen_ns: now,
+                last_synced_ns: now,
+                volumes: vec![vol(3, "/mnt/pool", &["/mnt/pool/media"], None, false)],
+            },
+            SourceDevice {
+                id: 3,
+                name: "phone".into(),
+                owner: "sam".into(),
+                state: "offline".into(),
+                rate_bps: None,
+                last_seen_ns: None,
+                last_synced_ns: None,
+                volumes: vec![vol(4, "/storage/emulated/0", &[], None, true)],
+            },
+        ],
+    }
+}

@@ -1,6 +1,8 @@
 //! The search syntax cheat sheet (findex Query Syntax, Everything-compatible).
 
-use eframe::egui;
+use slint::{ModelRc, VecModel};
+
+use crate::HelpRow;
 
 const ROWS: &[(&str, &str, &str)] = &[
     ("Operators", "a b", "both (AND)"),
@@ -62,31 +64,45 @@ const ROWS: &[(&str, &str, &str)] = &[
         "startwith: endwith: prefix: suffix:",
         "no turns one off; ?case: applies to all",
     ),
-    ("Keys", "Ctrl+L / F5", "focus the search box / search again"),
-    ("", "↑ ↓  Enter  Ctrl+O", "move, open, open folder"),
-    ("", "Ctrl+C  Esc", "copy path, clear"),
+    (
+        "Keys",
+        "Ctrl+L  /",
+        "focus the search box (/ from the results)",
+    ),
+    ("", "F5", "search again"),
+    (
+        "",
+        "↑ ↓  PgUp PgDn  Enter",
+        "move through the results, open",
+    ),
+    (
+        "",
+        "Ctrl+O  Ctrl+C",
+        "open the containing folder, copy the path",
+    ),
+    ("", "Esc", "clear the search box; close a window"),
+    (
+        "Mouse",
+        "double-click  right-click",
+        "open; more actions (copy, download, …)",
+    ),
+    (
+        "",
+        "right-click a column header",
+        "choose columns; drag a header edge to resize",
+    ),
 ];
 
-/// Draws the help window while `open`.
-pub fn window(ctx: &egui::Context, open: &mut bool) {
-    egui::Window::new("Search syntax")
-        .open(open)
-        .resizable(true)
-        .default_width(620.0)
-        .show(ctx, |ui| {
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                egui::Grid::new("help")
-                    .num_columns(3)
-                    .striped(true)
-                    .spacing([14.0, 4.0])
-                    .show(ui, |ui| {
-                        for (group, example, meaning) in ROWS {
-                            ui.strong(*group);
-                            ui.monospace(*example);
-                            ui.label(*meaning);
-                            ui.end_row();
-                        }
-                    });
-            });
-        });
+/// The cheat sheet rows for the help window.
+#[must_use]
+pub fn rows() -> ModelRc<HelpRow> {
+    let rows: Vec<HelpRow> = ROWS
+        .iter()
+        .map(|(group, example, meaning)| HelpRow {
+            group: (*group).into(),
+            example: (*example).into(),
+            meaning: (*meaning).into(),
+        })
+        .collect();
+    ModelRc::new(VecModel::from(rows))
 }

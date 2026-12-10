@@ -1,0 +1,92 @@
+// A small modal card over the window: name (and search) of a user Filter or a Bookmark.
+
+import { Button, LineEdit } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+
+export component EditDialog inherits Rectangle {
+    in property <string> title;
+    in property <int> fields: 1;
+    in property <string> label-a;
+    in property <string> label-b;
+    in property <string> hint-b;
+    in-out property <string> a;
+    in-out property <string> b;
+    callback save();
+    callback cancel();
+    property <bool> ready: root.a != "" && (root.fields < 2 || root.b != "");
+
+    background: Theme.overlay;
+    init => { edit-a.focus(); }
+
+    // The backdrop swallows clicks.
+    TouchArea { }
+
+    FocusScope {
+        key-pressed(e) => {
+            if e.text == Key.Escape { root.cancel(); return accept; }
+            reject
+        }
+        Rectangle {
+            width: min(440px, root.width - 32px);
+            height: body.preferred-height;
+            border-radius: 8px;
+            background: Theme.card;
+            border-width: 1px;
+            border-color: Theme.stroke;
+            drop-shadow-blur: 28px;
+            drop-shadow-offset-y: 6px;
+            drop-shadow-color: #00000050;
+
+            body := VerticalLayout {
+                padding: 24px;
+                spacing: 12px;
+                Text {
+                    text: root.title;
+                    font-size: 18px;
+                    font-weight: 600;
+                    color: Theme.text;
+                }
+                Text {
+                    text: root.label-a;
+                    font-size: 12px;
+                    color: Theme.text-dim;
+                }
+                edit-a := LineEdit {
+                    text <=> root.a;
+                    accepted => {
+                        if root.fields > 1 { edit-b.focus(); } else if root.ready { root.save(); }
+                    }
+                }
+                if root.fields > 1: Text {
+                    text: root.label-b;
+                    font-size: 12px;
+                    color: Theme.text-dim;
+                }
+                edit-b := LineEdit {
+                    visible: root.fields > 1;
+                    height: root.fields > 1 ? self.min-height : 0;
+                    text <=> root.b;
+                    placeholder-text: root.hint-b;
+                    accepted => { if root.ready { root.save(); } }
+                }
+                Rectangle { height: 6px; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: end;
+                    Button {
+                        text: "Save";
+                        primary: true;
+                        enabled: root.ready;
+                        width: 96px;
+                        clicked => { root.save(); }
+                    }
+                    Button {
+                        text: "Cancel";
+                        width: 96px;
+                        clicked => { root.cancel(); }
+                    }
+                }
+            }
+        }
+    }
+}

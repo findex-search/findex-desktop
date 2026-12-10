@@ -1,5 +1,5 @@
 //! `findex-search`: a fast native search window over the findex Server, for Windows, Linux and
-//! macOS. Results stream in as you type; only visible rows are drawn, so very long result lists
+//! macOS. Results stream in as you type; only visible rows exist, so very long result lists
 //! stay smooth. Opening a Result uses the local File when it's on this computer, else fetches it
 //! from its Device through the Server.
 //!
@@ -7,17 +7,35 @@
 //! first login; the Windows tray app passes it along).
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+/// The windows and types compiled from `ui/*.slint` by `build.rs`.
+#[allow(
+    clippy::all,
+    clippy::pedantic,
+    clippy::unwrap_used,
+    reason = "generated code"
+)]
+mod ui {
+    slint::include_modules!();
+}
+pub use ui::*;
+
+mod actions;
 mod api;
 mod app;
 mod columns;
 mod config;
 mod format;
 mod help;
+mod hits;
 mod locations;
 mod prefs;
+mod session;
+#[cfg(feature = "shots")]
+mod shots;
 mod sidebar;
 mod sources;
 mod thumbs;
+mod wiring;
 mod worker;
 
 fn main() -> anyhow::Result<()> {
@@ -30,17 +48,13 @@ fn main() -> anyhow::Result<()> {
     {
         config.server.clone_from(s);
     }
-    let options = eframe::NativeOptions {
-        viewport: eframe::egui::ViewportBuilder::default()
-            .with_title("findex")
-            .with_inner_size([1100.0, 700.0])
-            .with_min_inner_size([520.0, 300.0]),
-        ..Default::default()
-    };
-    eframe::run_native(
-        "findex",
-        options,
-        Box::new(move |cc| Ok(Box::new(app::App::new(cc, path, config)))),
-    )
-    .map_err(|e| anyhow::anyhow!("{e}"))
+    #[cfg(feature = "shots")]
+    if let Some(i) = args.iter().position(|a| a == "--screenshots") {
+        let dir = args.get(i + 1).map_or(".", String::as_str);
+        return shots::run(std::path::Path::new(dir));
+    }
+    app::App::install(path, config)?;
+    app::with_app(|a| a.start(true));
+    app::run()?;
+    Ok(())
 }

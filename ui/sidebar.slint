@@ -1,0 +1,194 @@
+// The sidebar: Filters (built-in and the user's own), Locations and Bookmarks.
+
+import { ScrollView } from "std-widgets.slint";
+import { Theme, Caption, TipBox } from "theme.slint";
+
+// One sidebar entry. `kind`: 0 built-in Filter, 1 user Filter, 2 Location, 3 Bookmark.
+// `icon`: 0 none, 1 all locations, 2 device, 3 folder, 4 star.
+export struct SideItem {
+    label: string,
+    tip: string,
+    kind: int,
+    index: int,
+    depth: int,
+    icon: int,
+    active: bool,
+}
+
+export global SideActions {
+    callback pick(kind: int, index: int);
+    // "edit" or "delete" on a user Filter or Bookmark.
+    callback edit(kind: int, index: int, action: string);
+    callback new-filter();
+    callback new-bookmark();
+}
+
+component SideIcon inherits Path {
+    in property <int> icon;
+    width: 14px;
+    height: 14px;
+    viewbox-width: 24;
+    viewbox-height: 24;
+    stroke: Theme.text-dim;
+    stroke-width: 1.8px;
+    fill: transparent;
+    commands: root.icon == 1 ? "M12 3 A9 9 0 1 1 11.99 3 Z M3 12 H21 M12 3 C8 7 8 17 12 21 C16 17 16 7 12 3"
+        : root.icon == 2 ? "M3 5 H21 V16 H3 Z M8 20 H16 M12 16 V20"
+        : root.icon == 3 ? "M3 7 V18 H21 V9 H11 L9 7 Z"
+        : "M12 3 L14.7 8.6 L21 9.5 L16.5 13.8 L17.6 20 L12 17.1 L6.4 20 L7.5 13.8 L3 9.5 L9.3 8.6 Z";
+}
+
+component SideButton inherits Rectangle {
+    in property <SideItem> item;
+    callback menu(x: length, y: length);
+    height: 30px;
+    border-radius: 4px;
+    background: root.item.active ? Theme.selected : touch.has-hover ? Theme.hover : transparent;
+    touch := TouchArea {
+        clicked => { SideActions.pick(root.item.kind, root.item.index); }
+        pointer-event(e) => {
+            if e.button == PointerEventButton.right && e.kind == PointerEventKind.up {
+                root.menu(self.mouse-x, self.mouse-y);
+            }
+        }
+    }
+    // Accent pill on the active entry, as in Windows 11.
+    if root.item.active: Rectangle {
+        x: 0;
+        width: 3px;
+        height: 16px;
+        border-radius: 1.5px;
+        background: Theme.accent;
+    }
+    HorizontalLayout {
+        padding-left: 10px + root.item.depth * 16px;
+        padding-right: 8px;
+        spacing: 8px;
+        if root.item.icon > 0: SideIcon {
+            icon: root.item.icon;
+            y: (parent.height - self.height) / 2;
+        }
+        Text {
+            text: root.item.label;
+            vertical-alignment: center;
+            overflow: elide;
+            font-size: 13px;
+            color: Theme.text;
+        }
+    }
+    if root.item.tip != "": Tooltip {
+        TipBox { text: root.item.tip; }
+    }
+}
+
+component SectionTitle inherits HorizontalLayout {
+    in property <string> text;
+    height: 26px;
+    padding-left: 10px;
+    Caption {
+        text: root.text;
+        vertical-alignment: center;
+    }
+}
+
+component AddButton inherits Rectangle {
+    in property <string> text;
+    callback clicked();
+    height: 28px;
+    border-radius: 4px;
+    background: touch.has-hover ? Theme.hover : transparent;
+    touch := TouchArea {
+        clicked => { root.clicked(); }
+    }
+    HorizontalLayout {
+        padding-left: 10px;
+        Text {
+            text: "+  " + root.text;
+            vertical-alignment: center;
+            font-size: 12px;
+            color: Theme.accent;
+        }
+    }
+}
+
+export component Sidebar inherits Rectangle {
+    in property <[SideItem]> filters;
+    in property <[SideItem]> locations;
+    in property <[SideItem]> bookmarks;
+    in property <string> error;
+    property <int> menu-kind;
+    property <int> menu-index;
+    background: Theme.sidebar;
+
+    sv := ScrollView {
+        VerticalLayout {
+            width: sv.visible-width;
+            padding: 8px;
+            padding-top: 12px;
+            spacing: 1px;
+            SectionTitle { text: "FILTERS"; }
+            for f in root.filters: SideButton {
+                item: f;
+                menu(mx, my) => {
+                    if f.kind == 1 {
+                        root.menu-kind = f.kind;
+                        root.menu-index = f.index;
+                        edit-menu.show({ x: self.absolute-position.x - root.absolute-position.x + mx, y: self.absolute-position.y - root.absolute-position.y + my });
+                    }
+                }
+            }
+            AddButton {
+                text: "New filter…";
+                clicked => { SideActions.new-filter(); }
+            }
+            Rectangle { height: 14px; }
+            SectionTitle { text: "LOCATIONS"; }
+            for l in root.locations: SideButton { item: l; }
+            Rectangle { height: 14px; }
+            SectionTitle { text: "BOOKMARKS"; }
+            for b in root.bookmarks: SideButton {
+                item: b;
+                menu(mx, my) => {
+                    root.menu-kind = b.kind;
+                    root.menu-index = b.index;
+                    edit-menu.show({ x: self.absolute-position.x - root.absolute-position.x + mx, y: self.absolute-position.y - root.absolute-position.y + my });
+                }
+            }
+            AddButton {
+                text: "Bookmark this search";
+                clicked => { SideActions.new-bookmark(); }
+            }
+            if root.error != "": Text {
+                text: root.error;
+                color: Theme.danger;
+                font-size: 12px;
+                wrap: word-wrap;
+            }
+            Rectangle { vertical-stretch: 1; }
+        }
+    }
+
+    // Right edge.
+    Rectangle {
+        x: parent.width - 1px;
+        width: 1px;
+        background: Theme.divider;
+    }
+
+    edit-menu := ContextMenuArea {
+        x: 0;
+        y: 0;
+        width: 0;
+        height: 0;
+        Menu {
+            MenuItem {
+                title: "Edit…";
+                activated => { SideActions.edit(root.menu-kind, root.menu-index, "edit"); }
+            }
+            MenuItem {
+                title: "Delete";
+                activated => { SideActions.edit(root.menu-kind, root.menu-index, "delete"); }
+            }
+        }
+    }
+}

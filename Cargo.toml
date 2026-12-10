@@ -5,7 +5,7 @@ edition = "2024"
 license = "MIT"
 rust-version = "1.97"
 publish = false
-description = "findex search for the desktop: a fast native window (egui) over the findex Server, for Windows, Linux and macOS"
+description = "findex search for the desktop: a fast native window (Slint) over the findex Server, for Windows, Linux and macOS"
 
 [lints]
 workspace = true
@@ -16,15 +16,28 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow = "1.0.105"
+arboard = { version = "3", default-features = false }
 chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
 dirs = "7.0.0"
-eframe = "0.38.0"
-egui_extras = "0.38.0"
 image = { version = "0.25.10", default-features = false, features = ["webp", "png", "jpeg"] }
 opener = "0.9.0"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
+slint = { version = "1.19.1", default-features = false, features = ["std", "backend-winit", "renderer-femtovg", "renderer-software", "accessibility", "compat-1-2"] }
 ureq = { version = "3.6.0", features = ["json"] }
+
+# Slint's text layout (fontique) loads fontconfig at run time instead of linking it, so Linux
+# builds need no fontconfig headers.
+[target.'cfg(target_os = "linux")'.dependencies]
+fontique = { version = "0.12.0", default-features = false, features = ["fontconfig-dlopen"] }
+
+[build-dependencies]
+slint-build = "1.19.1"
+
+[features]
+# Renders every window with fixture data into PNGs (`findex-search --screenshots <dir>`), for
+# visual checks without a display.
+shots = ["slint/software-renderer-systemfonts"]
 
 [workspace]
 resolver = "3"
@@ -35,7 +48,9 @@ too_many_lines = "warn"
 unwrap_used = "warn"
 
 [workspace.lints.rust]
-unsafe_code = "forbid"
+# "deny", not "forbid": the code Slint generates from ui/*.slint opts out locally (vtables).
+# Our own code has no `unsafe` and no `allow(unsafe_code)`.
+unsafe_code = "deny"
 
 [profile.dev]
 debug = "line-tables-only"

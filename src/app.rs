@@ -1,1041 +1,485 @@
-//! The search window: one query box, a virtualized results table, a status bar. Only the rows
-//! on screen are laid out, so hundreds of thousands of Results scroll smoothly.
+//! The controller: owns the windows and the logged-in [`Session`], wires the UI callbacks, and
+//! applies what background threads send back ([`Msg`], through [`post`]).
 
-use std::sync::mpsc;
-use std::time::{Duration, Instant};
+use std::cell::RefCell;
+use std::path::PathBuf;
 
-use eframe::egui::{self, Color32, Key, RichText};
-use egui_extras::{Column, TableBuilder};
+use slint::{ComponentHandle as _, ModelRc, VecModel};
 
-use crate::api::{Api, Counts, Hit, Sort};
-use crate::columns::{self, Col};
+use crate::api::{Api, Sources};
 use crate::config::Config;
-use crate::format;
-use crate::locations::Locations;
-use crate::prefs::Prefs;
-use crate::sources::SourcesWindow;
-use crate::thumbs::Thumbs;
-use crate::worker::{self, Request, Response};
+use crate::locations::{Tree, location_tree};
+use crate::prefs::{Bookmark, UserFilter, parse_bookmarks, parse_filters};
+use crate::session::{self, Session};
+use crate::sidebar::{self, Dialog, Pick, Side};
+use crate::thumbs::{Done, Thumbs};
+use crate::worker::{self, Response};
+use crate::{HelpWindow, MainWindow, MenuState, ResultActions, SideActions, SourcesWindow};
 
-/// Rows per request; more load while scrolling.
-const PAGE: u64 = 500;
-/// Page size while "Load all" fetches the rest (the Server's largest).
-const ALL_PAGE: u64 = 1000;
-/// Pause after the last keystroke before searching.
-const TYPING: Duration = Duration::from_millis(80);
-
-/// A new API Token, or why the login failed.
-type LoginResult = Result<String, String>;
-
-enum Screen {
-    Login {
-        server: String,
-        user: String,
-        password: String,
-        busy: bool,
-        error: String,
-    },
-    Search(Box<Search>),
+/// What background threads send to the UI thread.
+pub enum Msg {
+    Search(Response),
+    Login(Result<String, String>),
+    Note(String),
+    Thumb(Done),
+    Tree(Tree),
+    Prefs(Vec<Bookmark>, Vec<UserFilter>),
+    PrefsError(String),
+    Sources(Result<Sources, String>),
 }
 
-pub(crate) struct Search {
-    pub(crate) api: Api,
-    tx: mpsc::Sender<Request>,
-    rx: mpsc::Receiver<Response>,
-    pub(crate) query: String,
-    /// The sidebar Filter's Query fragment ("" for Everything).
-    pub(crate) filter: String,
-    sort: Sort,
-    desc: bool,
-    generation: u64,
-    /// Search once typing has paused (deadline).
-    pending: Option<Instant>,
-    loading_more: bool,
-    /// "Load all" is fetching the rest, a large page at a time.
-    loading_all: bool,
-    /// A Result picked for "Download" in a menu, handled after drawing.
-    download: Option<usize>,
-    hits: Vec<Hit>,
-    total: u64,
-    matched: Counts,
-    indexed: Counts,
-    millis: u128,
-    selected: Option<usize>,
-    error: String,
-    message: String,
-    cols: Vec<Col>,
-    view: View,
-    sources: SourcesWindow,
-    thumbs: Thumbs,
-    pub(crate) locations: Locations,
-    pub(crate) prefs: Prefs,
+thread_local! {
+    static APP: RefCell<Option<App>> = const { RefCell::new(None) };
 }
 
-/// Window state that isn't search data.
-#[derive(Default)]
-struct View {
-    /// Put the cursor into the query box on the next frame.
-    focus_query: bool,
-    /// The search syntax window is open.
-    show_help: bool,
-    /// Thumbnail grid instead of the details table.
-    grid: bool,
+/// Hands a message to the UI thread (from any thread).
+pub fn post(msg: Msg) {
+    let _ = slint::invoke_from_event_loop(move || with_app(move |a| a.handle(msg)));
+}
+
+/// A status bar message (from any thread).
+pub fn note(text: String) {
+    post(Msg::Note(text));
+}
+
+fn prefs_failed(text: String) {
+    post(Msg::PrefsError(text));
+}
+
+/// Runs `f` on the App. Should a callback fire while the App is busy, it runs right after.
+pub fn with_app(f: impl FnOnce(&mut App) + 'static) {
+    APP.with(|cell| match cell.try_borrow_mut() {
+        Ok(mut app) => {
+            if let Some(app) = app.as_mut() {
+                f(app);
+            }
+        }
+        Err(_) => slint::Timer::single_shot(std::time::Duration::ZERO, move || with_app(f)),
+    });
 }
 
 pub struct App {
-    config_path: std::path::PathBuf,
-    config: Config,
-    screen: Screen,
-    /// Messages from open/download threads.
-    notes: (mpsc::Sender<String>, mpsc::Receiver<String>),
-    /// Login answers from the token thread.
-    login: (mpsc::Sender<LoginResult>, mpsc::Receiver<LoginResult>),
+    pub ui: MainWindow,
+    pub sources_ui: SourcesWindow,
+    pub help_ui: HelpWindow,
+    config_path: PathBuf,
+    pub config: Config,
+    pub session: Option<Session>,
+    sources: Option<Sources>,
+    clipboard: Option<arboard::Clipboard>,
+    save_timer: slint::Timer,
 }
 
 impl App {
-    #[must_use]
-    pub fn new(
-        cc: &eframe::CreationContext<'_>,
-        config_path: std::path::PathBuf,
-        config: Config,
-    ) -> Self {
-        cc.egui_ctx.set_theme(egui::ThemePreference::System);
-        let mut app = Self {
+    /// Creates the windows and installs the App for the UI thread.
+    ///
+    /// # Errors
+    /// A window can't be created (no display).
+    pub fn install(config_path: PathBuf, config: Config) -> Result<(), slint::PlatformError> {
+        let app = Self {
+            ui: MainWindow::new()?,
+            sources_ui: SourcesWindow::new()?,
+            help_ui: HelpWindow::new()?,
             config_path,
-            screen: Screen::Login {
-                server: config.server.clone(),
-                user: String::new(),
-                password: String::new(),
-                busy: false,
-                error: String::new(),
-            },
             config,
-            notes: mpsc::channel(),
-            login: mpsc::channel(),
+            session: None,
+            sources: None,
+            clipboard: None,
+            save_timer: slint::Timer::default(),
         };
-        if !app.config.token.is_empty() && !app.config.server.is_empty() {
-            app.screen = Screen::Search(Box::new(Search::new(&cc.egui_ctx, &app.config)));
-        }
-        app
+        app.help_ui.set_rows(crate::help::rows());
+        crate::wiring::connect(&app);
+        app.ui.set_server(app.config.server.as_str().into());
+        APP.with(|cell| *cell.borrow_mut() = Some(app));
+        Ok(())
     }
 
-    fn logged_out(&mut self, why: &str) {
+    /// Shows the main window: the search when a token is stored, else the login.
+    pub fn start(&mut self, live: bool) {
+        if !self.config.token.is_empty() && !self.config.server.is_empty() {
+            self.start_session(live);
+        } else {
+            self.ui.set_logged_in(false);
+            self.ui.invoke_focus_login();
+        }
+    }
+
+    fn start_session(&mut self, live: bool) {
+        let api = Api::new(&self.config.server, &self.config.token);
+        let (tx, thumbs) = if live {
+            spawn_loaders(&api);
+            (
+                Some(worker::start(api.clone(), |r| post(Msg::Search(r)))),
+                Some(Thumbs::new(&api, |d| post(Msg::Thumb(d)))),
+            )
+        } else {
+            (None, None)
+        };
+        let mut s = Session::new(api, &self.config, tx, thumbs);
+        s.attach(&self.ui);
+        s.side.show(&self.ui, "", "", "");
+        self.ui.set_logged_in(true);
+        self.ui.set_password("".into());
+        self.ui.set_login_error("".into());
+        s.search_now(&self.ui);
+        self.ui.invoke_focus_search();
+        self.session = Some(s);
+    }
+
+    pub fn logout(&mut self, why: &str) {
+        self.session = None;
         self.config.token.clear();
         let _ = self.config.save(&self.config_path);
-        self.screen = Screen::Login {
-            server: self.config.server.clone(),
-            user: String::new(),
-            password: String::new(),
-            busy: false,
-            error: why.to_owned(),
-        };
-    }
-}
-
-impl Search {
-    fn new(ctx: &egui::Context, config: &Config) -> Self {
-        let cols = if config.columns.is_empty() {
-            columns::from_keys(&columns::DEFAULT.map(String::from))
-        } else {
-            columns::from_keys(&config.columns)
-        };
-        let api = Api::new(&config.server, &config.token);
-        let repaint = ctx.clone();
-        let (tx, rx) = worker::start(api.clone(), move || repaint.request_repaint());
-        let thumbs = Thumbs::new(&api, ctx);
-        let locations = Locations::new(&api, ctx);
-        let prefs = Prefs::new(&api, ctx);
-        let mut s = Self {
-            api,
-            tx,
-            rx,
-            query: String::new(),
-            filter: String::new(),
-            sort: Sort::Name,
-            desc: false,
-            generation: 0,
-            pending: None,
-            loading_more: false,
-            loading_all: false,
-            download: None,
-            hits: Vec::new(),
-            total: 0,
-            matched: Counts::default(),
-            indexed: Counts::default(),
-            millis: 0,
-            selected: None,
-            error: String::new(),
-            message: String::new(),
-            cols,
-            view: View {
-                focus_query: true,
-                show_help: false,
-                grid: false,
-            },
-            sources: SourcesWindow::new(),
-            thumbs,
-            locations,
-            prefs,
-        };
-        s.search_now();
-        s
+        let _ = self.sources_ui.hide();
+        self.ui.set_rows(ModelRc::default());
+        self.ui.set_login_busy(false);
+        self.ui.set_login_error(why.into());
+        self.ui.set_logged_in(false);
+        self.ui.invoke_focus_login();
     }
 
-    fn full_query(&self) -> String {
-        format!(
-            "{} {} {}",
-            self.filter,
-            self.locations.active,
-            self.query.trim()
-        )
-        .trim()
-        .to_owned()
-    }
-
-    pub(crate) fn search_now(&mut self) {
-        self.thumbs.clear_queue();
-        self.generation += 1;
-        self.pending = None;
-        self.loading_more = false;
-        self.loading_all = false;
-        let _ = self.tx.send(Request {
-            generation: self.generation,
-            query: self.full_query(),
-            sort: self.sort,
-            desc: self.desc,
-            offset: 0,
-            count: PAGE,
-        });
-    }
-
-    fn load_more(&mut self) {
-        if self.loading_more || (self.hits.len() as u64) >= self.total {
+    pub fn login(&mut self) {
+        if self.ui.get_login_busy() {
             return;
         }
-        self.loading_more = true;
-        let _ = self.tx.send(Request {
-            generation: self.generation,
-            query: self.full_query(),
-            sort: self.sort,
-            desc: self.desc,
-            offset: self.hits.len() as u64,
-            // "Load all" asks for the Server's largest page.
-            count: if self.loading_all { ALL_PAGE } else { PAGE },
+        let server = self.ui.get_server().trim().to_owned();
+        let user = self.ui.get_user().to_string();
+        let password = self.ui.get_password().to_string();
+        if server.is_empty() || user.is_empty() {
+            return;
+        }
+        self.ui.set_login_busy(true);
+        self.ui.set_login_error("".into());
+        let host = std::env::var("COMPUTERNAME")
+            .or_else(|_| std::env::var("HOSTNAME"))
+            .unwrap_or_default();
+        let name = format!("Desktop {host}").trim().to_owned();
+        std::thread::spawn(move || {
+            let r =
+                Api::issue_token(&server, &user, &password, &name).map_err(|e| format!("{e:#}"));
+            post(Msg::Login(r));
         });
     }
 
-    /// Takes worker answers; returns true when the token was refused.
-    fn receive(&mut self) -> bool {
-        while let Ok(r) = self.rx.try_recv() {
-            if r.generation != self.generation {
-                continue; // an older search
-            }
-            if r.unauthorized {
-                return true;
-            }
-            match r.page {
-                Ok(page) => {
-                    if r.append {
-                        let empty = page.results.is_empty();
-                        self.hits.extend(page.results);
-                        self.loading_more = false;
-                        self.total = page.total;
-                        if self.loading_all && !empty && (self.hits.len() as u64) < self.total {
-                            self.load_more();
-                        } else {
-                            self.loading_all = false;
-                        }
-                    } else {
-                        self.hits = page.results;
-                        self.selected = None;
-                    }
-                    self.total = page.total;
-                    self.matched = page.matched;
-                    self.indexed = page.indexed;
-                    self.millis = r.millis;
-                    self.error.clear();
-                }
-                Err(e) => {
-                    self.loading_more = false;
-                    if !r.append {
-                        self.hits.clear();
-                        self.total = 0;
-                    }
-                    self.error = e;
+    pub fn handle(&mut self, msg: Msg) {
+        match msg {
+            Msg::Login(r) => self.logged_in(r),
+            Msg::Search(r) => {
+                let refused = self
+                    .session
+                    .as_mut()
+                    .is_some_and(|s| s.receive(&self.ui, r));
+                if refused {
+                    self.logout("Your login expired; log in again.");
                 }
             }
+            Msg::Note(text) => self.message(text),
+            Msg::Thumb(done) => {
+                if let Some(s) = &mut self.session {
+                    s.thumb(done);
+                }
+            }
+            Msg::Tree(tree) => {
+                if let Some(s) = &mut self.session {
+                    s.side.tree = tree;
+                    self.refresh_side();
+                }
+            }
+            Msg::Prefs(bookmarks, filters) => {
+                if let Some(s) = &mut self.session {
+                    s.side.bookmarks = bookmarks;
+                    s.side.filters = filters;
+                    self.refresh_side();
+                }
+            }
+            Msg::PrefsError(e) => {
+                if let Some(s) = &mut self.session {
+                    s.side.error = e;
+                    self.refresh_side();
+                }
+            }
+            Msg::Sources(r) => self.sources_loaded(r),
         }
-        false
     }
 
-    fn sort_by(&mut self, sort: Sort) {
-        if self.sort == sort {
-            self.desc = !self.desc;
-        } else {
-            self.sort = sort;
-            // Largest and newest first are what people look for.
-            self.desc = sort != Sort::Name;
+    fn logged_in(&mut self, r: Result<String, String>) {
+        self.ui.set_login_busy(false);
+        match r {
+            Ok(token) => {
+                self.ui
+                    .get_server()
+                    .trim()
+                    .clone_into(&mut self.config.server);
+                self.config.token = token;
+                let _ = self.config.save(&self.config_path);
+                self.start_session(true);
+            }
+            Err(e) => {
+                self.ui.set_password("".into());
+                self.ui.set_login_error(e.into());
+            }
+        }
+    }
+
+    /// Shows a status message for a while (it replaces the selection info).
+    pub fn message(&mut self, text: String) {
+        let Some(s) = &mut self.session else { return };
+        s.message = text;
+        s.showing_message = true;
+        s.show_middle(&self.ui);
+        s.message_timer
+            .start(slint::TimerMode::SingleShot, session::MESSAGE, || {
+                with_app(|a| {
+                    if let Some(s) = &mut a.session {
+                        s.showing_message = false;
+                        s.show_middle(&a.ui);
+                    }
+                });
+            });
+    }
+
+    pub fn refresh_side(&mut self) {
+        if let Some(s) = &mut self.session {
+            let query = s.query.trim().to_owned();
+            s.side.show(&self.ui, &s.filter, &s.location, &query);
+        }
+    }
+
+    pub fn search_now(&mut self) {
+        if let Some(s) = &mut self.session {
+            s.search_now(&self.ui);
+        }
+        self.refresh_side();
+    }
+
+    pub fn pick(&mut self, kind: i32, index: i32) {
+        let Some(s) = &mut self.session else { return };
+        match s.side.pick(kind, index) {
+            Some(Pick::Filter(f)) => s.filter = f,
+            Some(Pick::Location(l)) => s.location = l,
+            Some(Pick::Bookmark(b)) => {
+                s.query = b.query;
+                s.filter = b.filter;
+                s.location = b.location;
+                self.ui.set_query(s.query.as_str().into());
+            }
+            None => return,
         }
         self.search_now();
     }
 
-    /// Arrows move the selection, Enter opens, Ctrl+C copies the path, Esc clears the query.
-    /// Returns the Result to open.
-    fn keys(&mut self, ctx: &egui::Context) -> Option<usize> {
-        let (down, up, enter, esc, copy_key) = ctx.input(|i| {
-            (
-                i.key_pressed(Key::ArrowDown),
-                i.key_pressed(Key::ArrowUp),
-                i.key_pressed(Key::Enter),
-                i.key_pressed(Key::Escape),
-                i.modifiers.command && i.key_pressed(Key::C),
-            )
-        });
-        if !self.hits.is_empty() {
-            if down {
-                self.selected = Some(
-                    self.selected
-                        .map_or(0, |i| (i + 1).min(self.hits.len() - 1)),
-                );
-            }
-            if up {
-                self.selected = Some(self.selected.map_or(0, |i| i.saturating_sub(1)));
-            }
-        }
-        let (focus, refresh, open_folder) = ctx.input(|i| {
-            (
-                i.modifiers.command && i.key_pressed(Key::L),
-                i.key_pressed(Key::F5),
-                i.modifiers.command && i.key_pressed(Key::O),
-            )
-        });
-        if focus {
-            self.view.focus_query = true;
-        }
-        if refresh {
-            self.search_now();
-        }
-        if open_folder && let Some(h) = self.selected.and_then(|i| self.hits.get(i)) {
-            let folder = std::path::Path::new(&h.parent_path);
-            if folder.exists() {
-                let _ = opener::open(folder);
-            } else {
-                self.message = "That folder is on another device".into();
-            }
-        }
-        if esc && !self.query.is_empty() {
-            self.query.clear();
-            self.search_now();
-        }
-        if copy_key && let Some(h) = self.selected.and_then(|i| self.hits.get(i)) {
-            ctx.copy_text(h.path());
-            self.message = "Path copied".into();
-        }
-        if enter { self.selected } else { None }
-    }
-}
-
-/// Opens a Result: the local File when it exists on this computer, else a copy fetched from its
-/// Device through the Server (into the temp folder).
-fn open(api: &Api, hit: &Hit, notes: &mpsc::Sender<String>) {
-    let path = hit.path();
-    if std::path::Path::new(&path).exists() {
-        if let Err(e) = opener::open(&path) {
-            let _ = notes.send(format!("Can't open {path}: {e}"));
-        }
-        return;
-    }
-    if hit.folder {
-        let _ = notes
-            .send("Folders on other devices can't be opened; search inside with parent:".into());
-        return;
-    }
-    if !hit.online() {
-        let _ = notes.send(format!("{} is offline", hit.device));
-        return;
-    }
-    let (api, hit, notes) = (api.clone(), hit.clone(), notes.clone());
-    let _ = notes.send(format!("Fetching {} from {}…", hit.name, hit.device));
-    std::thread::spawn(move || {
-        // Names come from other Devices: keep only a plain file name, in a folder of its own.
-        let dir = std::env::temp_dir().join("findex").join(format!(
-            "{:x}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos()
-        ));
-        let dest = dir.join(safe_name(&hit.name));
-        let result = std::fs::create_dir_all(&dir)
-            .map_err(anyhow::Error::from)
-            .and_then(|()| api.download(&hit, &dest))
-            .and_then(|()| opener::open(&dest).map_err(anyhow::Error::from));
-        let _ = notes.send(match result {
-            Ok(()) => format!("Opened {}", hit.name),
-            Err(e) => format!("Can't open {}: {e:#}", hit.name),
-        });
-    });
-}
-
-/// Saves a File from its Device into this computer's Downloads folder (never overwriting).
-fn save_to_downloads(api: &Api, hit: &Hit, notes: &mpsc::Sender<String>) {
-    if hit.folder || !hit.online() {
-        let _ = notes.send(format!("{} can't be downloaded now", hit.name));
-        return;
-    }
-    let Some(dir) = dirs::download_dir() else {
-        let _ = notes.send("No Downloads folder on this computer".into());
-        return;
-    };
-    let name = safe_name(&hit.name);
-    let (stem, ext) = match name.rsplit_once('.') {
-        Some((s, e)) if !s.is_empty() => (s.to_owned(), format!(".{e}")),
-        _ => (name.clone(), String::new()),
-    };
-    let dest = (0..1000)
-        .map(|n| {
-            if n == 0 {
-                dir.join(&name)
-            } else {
-                dir.join(format!("{stem} ({n}){ext}"))
-            }
-        })
-        .find(|p| !p.exists())
-        .unwrap_or_else(|| dir.join(&name));
-    let (api, hit, notes) = (api.clone(), hit.clone(), notes.clone());
-    let _ = notes.send(format!("Downloading {} from {}…", hit.name, hit.device));
-    std::thread::spawn(move || {
-        let _ = notes.send(match api.download(&hit, &dest) {
-            Ok(()) => format!("Saved {}", dest.display()),
-            Err(e) => {
-                let _ = std::fs::remove_file(&dest);
-                format!("Can't download {}: {e:#}", hit.name)
-            }
-        });
-    });
-}
-
-/// A remote Entry name as a harmless local file name: no folders, drive letters or `..`, and
-/// nothing Windows reserves.
-fn safe_name(name: &str) -> String {
-    let last = name.rsplit(['/', '\\']).next().unwrap_or_default();
-    let clean: String = last
-        .chars()
-        .map(|c| {
-            if c.is_control() || r#"<>:"|?*"#.contains(c) {
-                '_'
-            } else {
-                c
-            }
-        })
-        .collect();
-    let clean = clean.trim_matches([' ', '.']);
-    if clean.is_empty() {
-        "file".into()
-    } else {
-        clean.to_owned()
-    }
-}
-
-impl eframe::App for App {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        while let Ok(n) = self.notes.1.try_recv() {
-            if let Screen::Search(s) = &mut self.screen {
-                s.message = n;
-            }
-        }
-        match &mut self.screen {
-            Screen::Login { .. } => self.login_screen(ui),
-            Screen::Search(_) => self.search_screen(ui),
-        }
-    }
-}
-
-impl App {
-    fn login_screen(&mut self, ui: &mut egui::Ui) {
-        let ctx = &ui.ctx().clone();
-        if let Ok(result) = self.login.1.try_recv() {
-            match result {
-                Ok(token) => {
-                    if let Screen::Login { server, .. } = &self.screen {
-                        self.config.server = server.trim().to_owned();
-                    }
-                    self.config.token = token;
-                    let _ = self.config.save(&self.config_path);
-                    self.screen = Screen::Search(Box::new(Search::new(ctx, &self.config)));
+    pub fn side_edit(&mut self, kind: i32, index: i32, action: &str) {
+        let Some(s) = &mut self.session else { return };
+        if action == "delete" {
+            if let Some((key, search)) = s.side.delete(kind, index) {
+                sidebar::save(&s.api, key, s.side.value(key), prefs_failed);
+                if !search.is_empty() && s.filter == search {
+                    s.filter.clear();
+                    self.search_now();
                     return;
                 }
-                Err(e) => {
-                    if let Screen::Login { busy, error, .. } = &mut self.screen {
-                        *busy = false;
-                        *error = e;
-                    }
-                }
             }
-        }
-        let Screen::Login {
-            server,
-            user,
-            password,
-            busy,
-            error,
-        } = &mut self.screen
-        else {
-            return;
-        };
-        let mut submit = false;
-        egui::CentralPanel::default().show(ui, |ui| {
-            // One fixed-width column, centred as a block: heading, fields and button line up.
-            const FORM: f32 = 360.0;
-            let side = ((ui.available_width() - FORM) / 2.0).max(0.0);
-            ui.add_space(80.0);
-            ui.horizontal(|ui| {
-                ui.add_space(side);
-                ui.vertical(|ui| {
-                    ui.set_width(FORM);
-                    ui.heading(RichText::new("🔎 findex").size(26.0).strong());
-                    ui.label(
-                        RichText::new(
-                            "Log in once; findex keeps an API Token, never your password.",
-                        )
-                        .weak(),
-                    );
-                    ui.add_space(14.0);
-                    ui.label("Server");
-                    ui.add(
-                        egui::TextEdit::singleline(server)
-                            .hint_text("https://findex.example/")
-                            .desired_width(FORM),
-                    );
-                    ui.add_space(6.0);
-                    ui.label("User");
-                    ui.add(egui::TextEdit::singleline(user).desired_width(FORM));
-                    ui.add_space(6.0);
-                    ui.label("Password");
-                    let pw = ui.add(
-                        egui::TextEdit::singleline(password)
-                            .password(true)
-                            .desired_width(FORM),
-                    );
-                    if pw.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-                        submit = true;
-                    }
-                    ui.add_space(12.0);
-                    let button = egui::Button::new(RichText::new("Log in").strong())
-                        .min_size([FORM, 30.0].into());
-                    if ui.add_enabled(!*busy, button).clicked() {
-                        submit = true;
-                    }
-                    if *busy {
-                        ui.spinner();
-                    }
-                    if !error.is_empty() {
-                        ui.colored_label(Color32::from_rgb(0xdc, 0x26, 0x26), error.as_str());
-                    }
-                });
-            });
-        });
-        if submit && !*busy {
-            *busy = true;
-            let (s, u, p) = (
-                server.trim().to_owned(),
-                user.clone(),
-                std::mem::take(password),
-            );
-            let tx = self.login.0.clone();
-            let host = std::env::var("COMPUTERNAME")
-                .or_else(|_| std::env::var("HOSTNAME"))
-                .unwrap_or_default();
-            let name = format!("Desktop {host}").trim().to_owned();
-            let ctx = ctx.clone();
-            std::thread::spawn(move || {
-                let _ = tx.send(Api::issue_token(&s, &u, &p, &name).map_err(|e| format!("{e:#}")));
-                ctx.request_repaint();
-            });
+            self.refresh_side();
+        } else if let Some(d) = Side::edit_dialog(kind, index) {
+            let q = s.query.clone();
+            s.side.open_dialog(&self.ui, d, &q);
         }
     }
 
-    fn search_screen(&mut self, ui: &mut egui::Ui) {
-        let ctx = &ui.ctx().clone();
-        let Screen::Search(s) = &mut self.screen else {
+    pub fn new_dialog(&mut self, dialog: Dialog) {
+        if let Some(s) = &mut self.session {
+            let q = s.query.trim().to_owned();
+            s.side.open_dialog(&self.ui, dialog, &q);
+        }
+    }
+
+    pub fn dialog_save(&mut self) {
+        let Some(s) = &mut self.session else { return };
+        let now = Bookmark {
+            name: String::new(),
+            query: s.query.trim().to_owned(),
+            filter: s.filter.clone(),
+            location: s.location.clone(),
+        };
+        if let Some(key) = s.side.save_dialog(&self.ui, &now) {
+            sidebar::save(&s.api, key, s.side.value(key), prefs_failed);
+        }
+        self.refresh_side();
+    }
+
+    /// Puts `text` on the clipboard.
+    pub fn copy(&mut self, text: String, what: &str) {
+        if self.clipboard.is_none() {
+            self.clipboard = arboard::Clipboard::new().ok();
+        }
+        let ok = self
+            .clipboard
+            .as_mut()
+            .is_some_and(|c| c.set_text(text).is_ok());
+        self.message(if ok {
+            format!("{what} copied")
+        } else {
+            "Can't reach the clipboard".into()
+        });
+    }
+
+    /// Runs a Result action from the menu, a double-click or a key.
+    pub fn act(&mut self, row: i32, action: &str) {
+        let Some(s) = &self.session else { return };
+        let Some(h) = usize::try_from(row).ok().and_then(|i| s.hits.get(i)) else {
             return;
         };
-        if s.receive() {
-            self.logged_out("Your login expired; log in again.");
-            return;
-        }
-        // Search once typing has paused; wake exactly then (no busy repainting).
-        if s.pending.is_some_and(|d| Instant::now() >= d) {
-            s.search_now();
-        } else if let Some(d) = s.pending {
-            ctx.request_repaint_after(d.saturating_duration_since(Instant::now()));
-        }
-        let mut open_hit = s.keys(ctx);
-        let mut columns_changed = false;
-        let logout = top_bar(ui, s);
-        status_bar(ui, s);
-        crate::sidebar::show(ui, s);
-        s.thumbs.receive(ctx);
-        egui::CentralPanel::default().show(ui, |ui| {
-            if s.view.grid {
-                if let Some(i) = grid(ui, s) {
-                    open_hit = Some(i);
+        let api = s.api.clone();
+        match action {
+            "open" => crate::actions::open(&api, &h, note),
+            "folder" => crate::actions::open_folder(&h, note),
+            "download" => crate::actions::save_to_downloads(&api, &h, note),
+            "copy-path" => self.copy(h.path(), "Path"),
+            "copy-name" => self.copy(h.name.clone(), "Name"),
+            "copy-folder" => self.copy(h.parent_path.clone(), "Folder path"),
+            "copy-guid" => {
+                if let Some(g) = h.volume_path() {
+                    self.copy(g, "Volume GUID path");
                 }
-            } else {
-                let (open, changed) = results(ui, s);
-                if open.is_some() {
-                    open_hit = open;
-                }
-                columns_changed = changed;
             }
-        });
-        crate::help::window(ctx, &mut s.view.show_help);
-        if s.sources.open {
-            s.sources.draw(ctx, &s.api);
+            _ => {}
         }
-        if let Some(i) = open_hit
-            && let Some(h) = s.hits.get(i)
-        {
-            open(&s.api, h, &self.notes.0);
-        }
-        if let Some(i) = s.download.take()
-            && let Some(h) = s.hits.get(i)
-        {
-            save_to_downloads(&s.api, h, &self.notes.0);
-        }
-        if columns_changed {
+    }
+
+    /// What the Result menu can offer for `row`.
+    #[must_use]
+    pub fn menu_state(&self, row: i32) -> MenuState {
+        let hit = self
+            .session
+            .as_ref()
+            .and_then(|s| usize::try_from(row).ok().and_then(|i| s.hits.get(i)));
+        hit.map(|h| MenuState {
+            local_folder: crate::actions::local_folder(&h).is_some(),
+            guid: h.volume_parent_path.is_some(),
+            download: crate::actions::can_download(&h),
+        })
+        .unwrap_or_default()
+    }
+
+    /// Saves the column set and widths a moment after the last change.
+    pub fn save_columns_soon(&mut self) {
+        if let Some(s) = &self.session {
             self.config.columns = s.cols.iter().map(|c| c.key().to_owned()).collect();
-            let _ = self.config.save(&self.config_path);
+            self.config.widths.clone_from(&s.widths);
         }
-        if logout {
-            self.logged_out("");
-        }
-    }
-}
-
-/// The findex banner (back to a fresh search), query box, Sources, help, log out.
-/// Returns true when "Log out" was clicked.
-fn top_bar(ui: &mut egui::Ui, s: &mut Search) -> bool {
-    let mut logout = false;
-    egui::Panel::top("bar").show(ui, |ui| {
-        ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            let home = ui
-                .add(egui::Button::new(RichText::new("🔎 findex").strong().size(18.0)).frame(false))
-                .on_hover_text("Back to search");
-            if home.clicked() {
-                s.query.clear();
-                s.filter.clear();
-                s.locations.active.clear();
-                s.view.focus_query = true;
-                s.search_now();
-            }
-            // Right side first, so the query box can take exactly what's left.
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("Log out").clicked() {
-                    logout = true;
-                }
-                let view = if s.view.grid { "Details" } else { "Thumbnails" };
-                if ui
-                    .button(view)
-                    .on_hover_text("Switch between details and thumbnails")
-                    .clicked()
-                {
-                    s.view.grid = !s.view.grid;
-                }
-                if ui.button("?").on_hover_text("Search syntax").clicked() {
-                    s.view.show_help = !s.view.show_help;
-                }
-                if ui.button("Sources").clicked() {
-                    let ctx = ui.ctx().clone();
-                    s.sources.show_fresh(&s.api, &ctx);
-                }
-                let edit = ui.add(
-                    egui::TextEdit::singleline(&mut s.query)
-                        .hint_text("Search files and folders on all your devices   (Ctrl+L)")
-                        .desired_width(ui.available_width())
-                        .font(egui::TextStyle::Heading),
-                );
-                if s.view.focus_query {
-                    edit.request_focus();
-                    s.view.focus_query = false;
-                }
-                if edit.changed() {
-                    s.pending = Some(Instant::now() + TYPING);
-                }
-            });
-        });
-        ui.add_space(6.0);
-    });
-    logout
-}
-
-/// Counts like the Everything app's status bar, the selection, total size. Each part gets a
-/// fixed share of the width and is truncated, so the layout doesn't shift between frames.
-fn status_bar(ui: &mut egui::Ui, s: &mut Search) {
-    egui::Panel::bottom("status").show(ui, |ui| {
-        let w = ui.available_width();
-        ui.horizontal(|ui| {
-            let part = |ui: &mut egui::Ui, width: f32, text: RichText| {
-                ui.add_sized([width, 18.0], egui::Label::new(text).truncate())
-            };
-            let left = if s.error.is_empty() {
-                RichText::new(format::counts(s.matched, s.indexed.items, &s.full_query()))
-            } else {
-                RichText::new(&s.error).color(Color32::from_rgb(0xdc, 0x26, 0x26))
-            };
-            part(ui, w * 0.34, left).on_hover_text(format!("{} ms", s.millis));
-            ui.separator();
-            let middle = match s.selected.and_then(|i| s.hits.get(i)) {
-                Some(h) => [
-                    h.device.clone(),
-                    h.path(),
-                    if h.folder {
-                        String::new()
-                    } else {
-                        format::size(h.size)
-                    },
-                    format::date(h.date_modified_ns),
-                    h.volume_path().unwrap_or_default(),
-                ]
-                .into_iter()
-                .filter(|p| !p.is_empty())
-                .collect::<Vec<_>>()
-                .join(" · "),
-                None => s.message.clone(),
-            };
-            part(ui, w * 0.46, RichText::new(middle).weak());
-            ui.separator();
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(format!("Size: {}", format::size_u64(s.matched.size)));
-                let left = s.total.saturating_sub(s.hits.len() as u64);
-                if left > 0 {
-                    let label = if s.loading_all {
-                        format!("Loading… {}", format::thousands(s.hits.len() as u64))
-                    } else {
-                        format!("Load all ({} more)", format::thousands(left))
-                    };
-                    if ui
-                        .add_enabled(!s.loading_all, egui::Button::new(label).small())
-                        .clicked()
-                    {
-                        s.loading_all = true;
-                        s.load_more();
-                    }
-                }
-            });
-        });
-    });
-}
-
-/// The results table. Returns a Result to open, and whether the visible columns changed.
-fn results(ui: &mut egui::Ui, s: &mut Search) -> (Option<usize>, bool) {
-    let mut sort_click: Option<Sort> = None;
-    let mut open_hit = None;
-    let mut toggled: Option<Col> = None;
-    let row_h = ui.text_style_height(&egui::TextStyle::Body) + 6.0;
-    let mut last_visible = 0usize;
-    let cols = s.cols.clone();
-    let mut table = TableBuilder::new(ui)
-        .striped(true)
-        .resizable(true)
-        .sense(egui::Sense::click())
-        .cell_layout(egui::Layout::left_to_right(egui::Align::Center));
-    for (i, c) in cols.iter().enumerate() {
-        let col = if i + 1 == cols.len() {
-            Column::remainder().at_least(60.0)
-        } else {
-            Column::initial(c.width()).at_least(40.0)
-        };
-        table = table.column(col.clip(true));
-    }
-    table
-        .header(row_h + 2.0, |mut h| {
-            for c in &cols {
-                h.col(|ui| {
-                    // Plain ASCII arrows: the default font has no ⏶/⏷.
-                    let arrow = match (c.sort(), s.sort, s.desc) {
-                        (Some(cs), ss, true) if cs == ss => " v",
-                        (Some(cs), ss, false) if cs == ss => " ^",
-                        _ => "",
-                    };
-                    let resp = ui.add(
-                        egui::Button::new(RichText::new(format!("{}{arrow}", c.label())).strong())
-                            .frame(false),
-                    );
-                    if resp.clicked()
-                        && let Some(sort) = c.sort()
-                    {
-                        sort_click = Some(sort);
-                    }
-                    resp.context_menu(|ui| {
-                        ui.label(RichText::new("Columns").weak());
-                        for col in columns::ALL {
-                            let mut on = cols.contains(&col);
-                            let enabled = col != Col::Name;
-                            if ui
-                                .add_enabled(enabled, egui::Checkbox::new(&mut on, col.label()))
-                                .changed()
-                            {
-                                toggled = Some(col);
-                            }
-                        }
-                    });
-                });
-            }
-        })
-        .body(|body| {
-            body.rows(row_h, s.hits.len(), |mut row| {
-                let i = row.index();
-                last_visible = last_visible.max(i);
-                let Some(h) = s.hits.get(i) else {
-                    return;
-                };
-                row.set_selected(s.selected == Some(i));
-                for c in &cols {
-                    row.col(|ui| {
-                        let mut text = if *c == Col::Name {
-                            RichText::new(format!(
-                                "{} {}",
-                                if h.folder { "📁" } else { "📄" },
-                                h.name
-                            ))
-                        } else {
-                            RichText::new(c.text(h))
-                        };
-                        if !h.online() || *c != Col::Name {
-                            text = text.weak();
-                        }
-                        if c.right_aligned() {
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    ui.add(egui::Label::new(text).truncate());
-                                },
-                            );
-                        } else {
-                            ui.add(egui::Label::new(text).truncate());
-                        }
-                    });
-                }
-                let resp = row.response();
-                if resp.clicked() {
-                    s.selected = Some(i);
-                }
-                if resp.double_clicked() {
-                    open_hit = Some(i);
-                }
-                resp.context_menu(|ui| {
-                    s.selected = Some(i);
-                    if ui.button("Open").clicked() {
-                        open_hit = Some(i);
-                        ui.close();
-                    }
-                    let folder = std::path::Path::new(&h.parent_path);
-                    if folder.exists() && ui.button("Open folder").clicked() {
-                        let _ = opener::open(folder);
-                        ui.close();
-                    }
-                    ui.separator();
-                    if ui.button("Copy path").clicked() {
-                        ui.ctx().copy_text(h.path());
-                        ui.close();
-                    }
-                    if ui.button("Copy name").clicked() {
-                        ui.ctx().copy_text(h.name.clone());
-                        ui.close();
-                    }
-                    if ui.button("Copy folder path").clicked() {
-                        ui.ctx().copy_text(h.parent_path.clone());
-                        ui.close();
-                    }
-                    if let Some(g) = h.volume_path()
-                        && ui.button("Copy volume GUID path").clicked()
-                    {
-                        ui.ctx().copy_text(g);
-                        ui.close();
-                    }
-                    if !h.folder
-                        && ui
-                            .add_enabled(h.online(), egui::Button::new("Download"))
-                            .clicked()
-                    {
-                        s.download = Some(i);
-                        ui.close();
-                    }
-                });
-            });
-        });
-    if let Some(sort) = sort_click {
-        s.sort_by(sort);
-    }
-    if let Some(col) = toggled {
-        if s.cols.contains(&col) {
-            s.cols.retain(|c| *c != col);
-        } else {
-            s.cols.push(col);
-            s.cols = columns::ALL
-                .iter()
-                .copied()
-                .filter(|c| s.cols.contains(c))
-                .collect();
-        }
-    }
-    // Load the next page a little before the end.
-    if !s.hits.is_empty() && last_visible + 100 >= s.hits.len() {
-        s.load_more();
-    }
-    (open_hit, toggled.is_some())
-}
-
-/// Width and height of one grid tile.
-const TILE: [f32; 2] = [168.0, 196.0];
-
-/// The thumbnail grid: only visible rows are laid out; thumbnails of images load as they come
-/// into view. Returns a Result to open.
-fn grid(ui: &mut egui::Ui, s: &mut Search) -> Option<usize> {
-    #[allow(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "a small, non-negative tile count"
-    )]
-    let per_row = ((ui.available_width() / TILE[0]).floor().max(1.0) as usize).max(1);
-    let rows = s.hits.len().div_ceil(per_row);
-    let mut open_hit = None;
-    let mut last_row = 0;
-    egui::ScrollArea::vertical()
-        .auto_shrink(false)
-        .show_rows(ui, TILE[1], rows, |ui, range| {
-            for r in range {
-                last_row = last_row.max(r);
-                ui.horizontal(|ui| {
-                    for i in r * per_row..((r + 1) * per_row).min(s.hits.len()) {
-                        if let Some(open) = tile(ui, s, i) {
-                            open_hit = Some(open);
-                        }
-                    }
-                });
-            }
-        });
-    if !s.hits.is_empty() && (last_row + 1) * per_row + 100 >= s.hits.len() {
-        s.load_more();
-    }
-    open_hit
-}
-
-/// One tile: thumbnail (or a type icon), name, device.
-fn tile(ui: &mut egui::Ui, s: &mut Search, i: usize) -> Option<usize> {
-    let (rect, resp) = ui.allocate_exact_size(TILE.into(), egui::Sense::click());
-    let h = s.hits.get(i)?.clone();
-    let selected = s.selected == Some(i);
-    let painter = ui.painter_at(rect);
-    let visuals = ui.visuals();
-    if selected {
-        painter.rect_filled(rect.shrink(2.0), 6.0, visuals.selection.bg_fill);
-    } else if resp.hovered() {
-        painter.rect_filled(rect.shrink(2.0), 6.0, visuals.faint_bg_color);
-    }
-    let image_rect = egui::Rect::from_min_size(
-        rect.min + egui::vec2(8.0, 8.0),
-        egui::vec2(TILE[0] - 16.0, TILE[1] - 52.0),
-    );
-    let dim = if h.online() { 1.0 } else { 0.45 };
-    if let Some(tex) = s.thumbs.get(&h) {
-        // Fit inside the box, keeping the aspect ratio.
-        let size = tex.resolution_vec2();
-        let scale = (image_rect.width() / size.x)
-            .min(image_rect.height() / size.y)
-            .min(1.0);
-        let shown = egui::Rect::from_center_size(image_rect.center(), size * scale);
-        painter.image(
-            tex.id(),
-            shown,
-            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-            Color32::WHITE.gamma_multiply(dim),
-        );
-    } else {
-        let icon = if h.folder {
-            "📁"
-        } else if crate::thumbs::has_thumbnail(&h) {
-            "🖼"
-        } else {
-            "📄"
-        };
-        painter.text(
-            image_rect.center(),
-            egui::Align2::CENTER_CENTER,
-            icon,
-            egui::FontId::proportional(40.0),
-            visuals.weak_text_color(),
+        self.save_timer.start(
+            slint::TimerMode::SingleShot,
+            std::time::Duration::from_millis(600),
+            || with_app(|a| drop(a.config.save(&a.config_path))),
         );
     }
-    let text_color = if h.online() {
-        visuals.text_color()
-    } else {
-        visuals.weak_text_color()
-    };
-    let name_pos = egui::pos2(rect.min.x + 8.0, rect.max.y - 40.0);
-    let galley = ui.painter().layout(
-        h.name.clone(),
-        egui::FontId::proportional(13.0),
-        text_color,
-        TILE[0] - 16.0,
-    );
-    // At most two lines of the name.
-    painter
-        .with_clip_rect(egui::Rect::from_min_size(
-            name_pos,
-            egui::vec2(TILE[0] - 16.0, 32.0),
-        ))
-        .galley(name_pos, galley, text_color);
-    let resp = resp.on_hover_text(format!(
-        "{}\n{} · {}",
-        h.path(),
-        h.device,
-        crate::format::size(h.size)
-    ));
-    if resp.clicked() {
-        s.selected = Some(i);
+
+    pub fn show_sources(&mut self) {
+        let Some(s) = &self.session else { return };
+        self.sources_ui.set_loading(true);
+        self.sources_ui.set_error("".into());
+        let _ = self.sources_ui.show();
+        let api = s.api.clone();
+        std::thread::spawn(move || post(Msg::Sources(api.sources().map_err(|e| format!("{e:#}")))));
     }
-    let mut open = resp.double_clicked().then_some(i);
-    resp.context_menu(|ui| {
-        s.selected = Some(i);
-        if ui.button("Open").clicked() {
-            open = Some(i);
-            ui.close();
+
+    /// The "In search" switch of a Volume was flipped.
+    pub fn toggle_volume(&mut self, device: i32, volume: i32, on: bool) {
+        let (Some(s), Some(data)) = (&self.session, &self.sources) else {
+            return;
+        };
+        let ids = usize::try_from(device)
+            .ok()
+            .and_then(|d| data.devices.get(d))
+            .and_then(|d| {
+                usize::try_from(volume)
+                    .ok()
+                    .and_then(|v| d.volumes.get(v))
+                    .map(|v| (d.id, v.volume_id))
+            });
+        let Some((device_id, volume_id)) = ids else {
+            return;
+        };
+        self.sources_ui.set_loading(true);
+        let api = s.api.clone();
+        // Change it, then reload so the switch shows what the Server now says.
+        std::thread::spawn(move || {
+            let r = api
+                .set_volume_hidden(device_id, volume_id, !on)
+                .and_then(|()| api.sources())
+                .map_err(|e| format!("{e:#}"));
+            post(Msg::Sources(r));
+        });
+    }
+
+    pub fn sources_loaded(&mut self, r: Result<Sources, String>) {
+        self.sources_ui.set_loading(false);
+        match r {
+            Ok(data) => {
+                self.sources_ui.set_admin(data.admin);
+                self.sources_ui
+                    .set_devices(ModelRc::new(VecModel::from(crate::sources::cards(&data))));
+                self.sources_ui.set_error("".into());
+                if let Some(s) = &mut self.session {
+                    s.side.tree = location_tree(&data.devices);
+                }
+                self.sources = Some(data);
+                self.refresh_side();
+            }
+            Err(e) => self.sources_ui.set_error(e.into()),
         }
-        if ui.button("Copy path").clicked() {
-            ui.ctx().copy_text(h.path());
-            ui.close();
-        }
-        if let Some(g) = h.volume_path()
-            && ui.button("Copy volume GUID path").clicked()
-        {
-            ui.ctx().copy_text(g);
-            ui.close();
-        }
-        if !h.folder
-            && ui
-                .add_enabled(h.online(), egui::Button::new("Download"))
-                .clicked()
-        {
-            s.download = Some(i);
-            ui.close();
-        }
-    });
-    open
+    }
+
+    pub fn show_help(&self) {
+        let _ = self.help_ui.show();
+    }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::safe_name;
+/// Loads the Locations tree and the user's Filters and Bookmarks in the background.
+fn spawn_loaders(api: &Api) {
+    let a = api.clone();
+    std::thread::spawn(move || {
+        if let Ok(s) = a.sources() {
+            post(Msg::Tree(location_tree(&s.devices)));
+        }
+    });
+    let a = api.clone();
+    std::thread::spawn(move || {
+        let b = a.pref("bookmarks").map(parse_bookmarks).unwrap_or_default();
+        let f = a.pref("filters").map(parse_filters).unwrap_or_default();
+        post(Msg::Prefs(b, f));
+    });
+}
 
-    #[test]
-    fn remote_names_cannot_leave_the_folder() {
-        assert_eq!(safe_name(r"..\..\Startup\x.bat"), "x.bat");
-        assert_eq!(safe_name("../../etc/x"), "x");
-        assert_eq!(safe_name(r"C:evil.txt"), "C_evil.txt");
-        assert_eq!(safe_name(".."), "file");
-        assert_eq!(safe_name("photo 1.jpg"), "photo 1.jpg");
-    }
+/// `ResultActions.prepare-menu` needs an answer right away.
+#[must_use]
+pub fn menu_state(row: i32) -> MenuState {
+    APP.with(|cell| {
+        cell.try_borrow()
+            .ok()
+            .and_then(|a| a.as_ref().map(|a| a.menu_state(row)))
+            .unwrap_or_default()
+    })
+}
+
+/// Runs the event loop until the main window closes.
+///
+/// # Errors
+/// The windowing system fails.
+pub fn run() -> Result<(), slint::PlatformError> {
+    let ui = APP.with(|cell| cell.borrow().as_ref().map(|a| a.ui.clone_strong()));
+    let Some(ui) = ui else { return Ok(()) };
+    ui.show()?;
+    ui.window().on_close_requested(|| {
+        let _ = slint::quit_event_loop();
+        slint::CloseRequestResponse::HideWindow
+    });
+    slint::run_event_loop()?;
+    APP.with(|cell| cell.borrow_mut().take());
+    Ok(())
+}
+
+/// The App's globals, for the wiring module.
+pub fn globals(ui: &MainWindow) -> (ResultActions<'_>, SideActions<'_>) {
+    (ui.global::<ResultActions>(), ui.global::<SideActions>())
 }

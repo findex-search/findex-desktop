@@ -1,21 +1,29 @@
 <p align="center"><img src="https://raw.githubusercontent.com/findex-search/.github/main/profile/logo.png" alt="findex" width="96"></p>
 
-<p align="center"><a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT"></a> <img src="https://img.shields.io/badge/Rust-egui-b7410e?logo=rust&logoColor=white" alt="Rust + egui"> <img src="https://img.shields.io/badge/Windows%20%7C%20Linux%20%7C%20macOS-native-2563eb" alt="Native"> <img src="https://img.shields.io/badge/status-alpha-orange" alt="Status: alpha"> <img src="https://img.shields.io/badge/AI--assisted-yes-8b5cf6" alt="AI-assisted"></p>
+<p align="center"><a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT"></a> <img src="https://img.shields.io/badge/Rust-Slint-b7410e?logo=rust&logoColor=white" alt="Rust + Slint"> <img src="https://img.shields.io/badge/Windows%20%7C%20Linux%20%7C%20macOS-native-2563eb" alt="Native"> <img src="https://img.shields.io/badge/status-alpha-orange" alt="Status: alpha"> <img src="https://img.shields.io/badge/AI--assisted-yes-8b5cf6" alt="AI-assisted"></p>
 
 # findex search (desktop)
 
 A fast native search window for **[findex](https://github.com/findex-search)**, the self-hosted,
-multi-device file search (works with the Everything app by voidtools). Pure Rust with
-[egui](https://github.com/emilk/egui): GPU-drawn, starts instantly, and only lays out the rows on
-screen, so hundreds of thousands of results scroll smoothly.
+multi-device file search (works with the Everything app by voidtools). Rust with
+[Slint](https://slint.dev) in its Fluent style (the Windows 11 look, dark or light as the system
+is): GPU-drawn, starts instantly, and only creates the rows on screen, so hundreds of thousands of
+results scroll smoothly.
 
 - Results as you type, from all your devices, in findex Query Syntax (`*.mp3 size:>5mb`,
   `dm:today`, `ext:pdf;docx`, …); quick Filters (Audio, Document, Image, …).
-- Sortable Name, Size and Date columns; more results load while you scroll.
+- Sortable Name, Size and Date columns; right-click a header to pick columns (Path, Device,
+  Extension, Type, …), drag its edge to resize. More results load while you scroll, or "Load all".
+- Sidebar: Filters (your own too), Locations (devices and their indexed folders) and Bookmarks,
+  shared with the Web UI.
+- Thumbnails view with live previews of images from any device; a Sources window with every
+  device, volume, disk capacity and SMART health.
 - Status bar like the Everything app's: matches, folders/files, total size.
 - **Open** a result: the local file when it's on this computer, else a copy fetched from its
-  device through your Server. Copy path or name, open the containing folder.
-- Keyboard: type, ↑/↓, Enter opens, Ctrl+C copies the path, Esc clears.
+  device through your Server. Copy path, name or volume GUID path, open the containing folder,
+  download to Downloads.
+- Keyboard: type, ↓ into the results, ↑/↓/PgUp/PgDn, Enter opens, Ctrl+C copies the path,
+  Ctrl+O opens the folder, `/` or Ctrl+L back to the search box, F5, Esc clears.
 - Logs in once with your findex user; keeps an API Token (never the password) in your config
   folder.
 
@@ -27,7 +35,11 @@ screen, so hundreds of thousands of results scroll smoothly.
 ## Build
 
 `cargo build --release` (Linux, macOS), or cross-build Windows with
-`--target x86_64-pc-windows-gnu`.
+`--target x86_64-pc-windows-gnu`. The UI lives in `ui/*.slint`, compiled by `build.rs`.
+`SLINT_BACKEND=winit-software` switches to the software renderer where OpenGL is missing.
+
+`cargo run --features shots -- --screenshots <dir>` renders every window with sample data into
+PNGs (dark and light), with no display or Server needed.
 
 > [!NOTE]
 > **AI disclosure.** findex is written largely by AI coding agents (Claude, Codex) under the
@@ -37,4 +49,6 @@ screen, so hundreds of thousands of results scroll smoothly.
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+MIT. See [LICENSE](LICENSE). The UI toolkit, Slint, is used under its
+[Royalty-free license](https://slint.dev/terms-and-conditions#royalty-free) (the help window
+carries its "About Slint" notice).

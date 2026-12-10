@@ -1,0 +1,295 @@
+// The Sources window: every Device with its state and Volumes (capacity, disk, SMART).
+
+import { Button, ScrollView, Spinner, Switch } from "std-widgets.slint";
+import { Palette } from "std-widgets.slint";
+import { Theme, CapacityBar, Caption, TipBox } from "theme.slint";
+
+export struct VolumeCard {
+    label: string,
+    filesystem: string,
+    stats: string,
+    in-search: bool,
+    has-bar: bool,
+    used: float,
+    capacity: string,
+    facts: string,
+    smart: string,
+    failing: bool,
+    // "Key: value" lines with every disk field, serial included.
+    details: string,
+}
+
+export struct DeviceCard {
+    name: string,
+    owner: string,
+    state: string,
+    // 0 offline, 1 online, 2 standby, 3 syncing, 4 sending.
+    state-kind: int,
+    seen: string,
+    has-bar: bool,
+    used: float,
+    capacity: string,
+    volumes: [VolumeCard],
+}
+
+component VolumeView inherits VerticalLayout {
+    in property <VolumeCard> volume;
+    callback toggled(on: bool);
+    property <bool> open;
+    spacing: 6px;
+    HorizontalLayout {
+        spacing: 10px;
+        VerticalLayout {
+            spacing: 2px;
+            horizontal-stretch: 1;
+            HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    text: root.volume.label;
+                    font-family: Theme.mono;
+                    font-size: 13px;
+                    color: Theme.text;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                    vertical-alignment: center;
+                }
+            }
+            Text {
+                text: (root.volume.filesystem == "" ? "" : root.volume.filesystem + " · ") + root.volume.stats;
+                font-size: 12px;
+                color: Theme.text-dim;
+                overflow: elide;
+            }
+        }
+        Switch {
+            text: "In search";
+            checked: root.volume.in-search;
+            toggled => { root.toggled(self.checked); }
+            Tooltip {
+                TipBox { text: "Hides this Volume from everyone's search; its Entries stay. What gets indexed is chosen on the Device itself."; }
+            }
+        }
+    }
+    if root.volume.has-bar: HorizontalLayout {
+        spacing: 10px;
+        CapacityBar {
+            used: root.volume.used;
+            width: 200px;
+            y: (parent.height - self.height) / 2;
+        }
+        Text {
+            text: root.volume.capacity;
+            font-size: 12px;
+            color: Theme.text-dim;
+            overflow: elide;
+        }
+    }
+    if root.volume.facts != "": HorizontalLayout {
+        spacing: 8px;
+        Text {
+            text: root.volume.facts;
+            font-size: 12px;
+            color: Theme.text-dim;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+        if root.volume.details != "": Text {
+            text: root.open ? "Hide details" : "Details";
+            font-size: 12px;
+            color: Theme.accent;
+            TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.open = !root.open; }
+            }
+        }
+    }
+    if root.volume.smart != "": Text {
+        text: root.volume.smart;
+        font-size: 12px;
+        color: root.volume.failing ? Theme.danger : Theme.text-dim;
+        wrap: word-wrap;
+    }
+    if root.open: Rectangle {
+        border-radius: 4px;
+        background: Theme.dark ? #ffffff08 : #00000005;
+        HorizontalLayout {
+            padding: 10px;
+            Text {
+                text: root.volume.details;
+                font-size: 12px;
+                font-family: Theme.mono;
+                color: Theme.text-dim;
+                wrap: word-wrap;
+            }
+        }
+    }
+}
+
+component DeviceView inherits Rectangle {
+    in property <DeviceCard> device;
+    in property <bool> admin;
+    callback toggled(volume: int, on: bool);
+    border-radius: 8px;
+    background: Theme.card;
+    border-width: 1px;
+    border-color: Theme.stroke;
+    height: body.preferred-height;
+
+    body := VerticalLayout {
+        padding: 16px;
+        spacing: 12px;
+        HorizontalLayout {
+            spacing: 10px;
+            Rectangle {
+                width: 10px;
+                height: 10px;
+                y: (parent.height - self.height) / 2;
+                border-radius: 5px;
+                background: root.device.state-kind == 4 ? Theme.accent
+                    : root.device.state-kind == 3 ? Theme.warning
+                    : root.device.state-kind == 1 ? Theme.success
+                    : root.device.state-kind == 2 ? #4aa36a : Theme.text-faint;
+            }
+            Text {
+                text: root.device.name;
+                font-size: 15px;
+                font-weight: 600;
+                color: Theme.text;
+                vertical-alignment: center;
+            }
+            if root.admin && root.device.owner != "": Text {
+                text: root.device.owner;
+                font-size: 12px;
+                color: Theme.text-faint;
+                vertical-alignment: center;
+            }
+            Text {
+                text: root.device.state;
+                font-size: 12px;
+                color: Theme.text-dim;
+                vertical-alignment: center;
+            }
+            Text {
+                text: root.device.seen;
+                font-size: 12px;
+                color: Theme.text-faint;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+                overflow: elide;
+                horizontal-stretch: 1;
+            }
+        }
+        if root.device.has-bar: HorizontalLayout {
+            spacing: 10px;
+            CapacityBar {
+                used: root.device.used;
+                width: min(280px, parent.width * 0.4);
+                y: (parent.height - self.height) / 2;
+            }
+            Text {
+                text: root.device.capacity;
+                font-size: 12px;
+                color: Theme.text-dim;
+                overflow: elide;
+            }
+        }
+        for v[vi] in root.device.volumes: VerticalLayout {
+            spacing: 10px;
+            Rectangle {
+                height: 1px;
+                background: Theme.divider;
+            }
+            VolumeView {
+                volume: v;
+                toggled(on) => { root.toggled(vi, on); }
+            }
+        }
+    }
+}
+
+export component SourcesWindow inherits Window {
+    in property <[DeviceCard]> devices;
+    in property <bool> admin;
+    in property <bool> loading;
+    in property <string> error;
+    callback refresh();
+    callback toggled(device: int, volume: int, on: bool);
+    callback close-requested();
+
+    // For screenshots: 1 dark, 2 light, 0 follow the system.
+    public function set-scheme(scheme: int) {
+        Palette.color-scheme = scheme == 1 ? ColorScheme.dark : scheme == 2 ? ColorScheme.light : ColorScheme.unknown;
+    }
+
+    title: "findex – Sources";
+    preferred-width: 780px;
+    preferred-height: 600px;
+    min-width: 420px;
+    min-height: 260px;
+    background: Theme.window;
+    default-font-size: 14px;
+
+    FocusScope {
+        key-pressed(e) => {
+            if e.text == Key.Escape { root.close-requested(); return accept; }
+            if e.text == Key.F5 { root.refresh(); return accept; }
+            reject
+        }
+        VerticalLayout {
+            HorizontalLayout {
+                padding: 16px;
+                padding-bottom: 8px;
+                spacing: 12px;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    Text {
+                        text: "Sources";
+                        font-size: 20px;
+                        font-weight: 600;
+                        color: Theme.text;
+                    }
+                    Text {
+                        text: root.loading ? "Loading…" : root.devices.length + (root.devices.length == 1 ? " device" : " devices");
+                        font-size: 12px;
+                        color: Theme.text-dim;
+                    }
+                }
+                if root.loading: Spinner {
+                    indeterminate: true;
+                    width: 22px;
+                    height: 22px;
+                    y: (parent.height - self.height) / 2;
+                }
+                Button {
+                    text: "Refresh";
+                    enabled: !root.loading;
+                    clicked => { root.refresh(); }
+                }
+            }
+            if root.error != "": HorizontalLayout {
+                padding-left: 16px;
+                padding-right: 16px;
+                Text {
+                    text: root.error;
+                    color: Theme.danger;
+                    wrap: word-wrap;
+                }
+            }
+            sv := ScrollView {
+                vertical-stretch: 1;
+                VerticalLayout {
+                    width: sv.visible-width;
+                    padding: 16px;
+                    padding-top: 8px;
+                    spacing: 12px;
+                    alignment: start;
+                    for d[di] in root.devices: DeviceView {
+                        device: d;
+                        admin: root.admin;
+                        toggled(vi, on) => { root.toggled(di, vi, on); }
+                    }
+                }
+            }
+        }
+    }
+}

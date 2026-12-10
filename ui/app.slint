@@ -1,0 +1,364 @@
+// The main window: login, or the search screen (top bar, sidebar, Results, status bar).
+
+import { Button, LineEdit, ProgressIndicator, Palette } from "std-widgets.slint";
+import { Theme, Logo, SearchGlyph, TipBox } from "theme.slint";
+import { Login } from "login.slint";
+import { Sidebar, SideItem, SideActions } from "sidebar.slint";
+import { ResultsTable, ResultsGrid, Row, Column, ColumnChoice, MenuState, ResultActions } from "results.slint";
+import { EditDialog } from "dialogs.slint";
+
+export { Row, Column, ColumnChoice, MenuState, ResultActions, SideItem, SideActions }
+export { SourcesWindow, DeviceCard, VolumeCard } from "sources.slint";
+export { HelpWindow, HelpRow } from "help.slint";
+
+component BarButton inherits Rectangle {
+    in property <string> text;
+    in property <string> tip;
+    in property <bool> checked;
+    callback clicked();
+    height: 32px;
+    width: label.preferred-width + 24px;
+    border-radius: 4px;
+    background: root.checked ? Theme.selected : touch.pressed ? Theme.pressed : touch.has-hover ? Theme.hover : transparent;
+    touch := TouchArea {
+        clicked => { root.clicked(); }
+    }
+    label := Text {
+        text: root.text;
+        font-size: 13px;
+        color: Theme.text;
+        vertical-alignment: center;
+    }
+    if root.tip != "": Tooltip {
+        TipBox { text: root.tip; }
+    }
+}
+
+export component MainWindow inherits Window {
+    // Login.
+    in-out property <bool> logged-in;
+    in-out property <string> server;
+    in-out property <string> user;
+    in-out property <string> password;
+    in property <bool> login-busy;
+    in property <string> login-error;
+    callback login();
+
+    // Search.
+    in-out property <string> query;
+    in property <bool> searching;
+    in property <bool> grid;
+    in property <[Row]> rows;
+    in property <[Column]> columns;
+    in property <[ColumnChoice]> choices;
+    in property <length> columns-width;
+    in property <int> sort-key;
+    in property <bool> sort-desc;
+    in-out property <int> selected: -1;
+
+    // Sidebar.
+    in property <[SideItem]> filters;
+    in property <[SideItem]> locations;
+    in property <[SideItem]> bookmarks;
+    in property <string> prefs-error;
+
+    // Status bar.
+    in property <string> status-counts;
+    in property <string> status-time;
+    in property <string> status-error;
+    in property <string> status-middle;
+    in property <string> status-size;
+    in property <string> load-all-text;
+    in property <bool> load-all-busy;
+
+    // The edit dialog (a user Filter or a Bookmark); `dialog-fields` 1 or 2.
+    in-out property <bool> dialog-open;
+    in property <string> dialog-title;
+    in property <int> dialog-fields;
+    in property <string> dialog-label-a;
+    in property <string> dialog-label-b;
+    in property <string> dialog-hint-b;
+    in-out property <string> dialog-a;
+    in-out property <string> dialog-b;
+    callback dialog-save();
+
+    callback edited(text: string);
+    callback search-now();
+    callback home();
+    callback sort-by(key: int);
+    callback toggle-column(key: int);
+    callback resize-column(index: int, width: length);
+    callback rows-shown(first: int, last: int);
+    callback toggle-grid();
+    callback show-sources();
+    callback show-help();
+    callback logout();
+    callback load-all();
+    callback copy-selected();
+    callback open-folder-selected();
+    callback selection-changed(row: int);
+    callback clear-query();
+
+    changed selected => { root.selection-changed(root.selected); }
+
+    public function focus-search() {
+        search.focus();
+        search.select-all();
+    }
+
+    public function focus-login() {
+        login.focus-first();
+    }
+
+    public function results-to-top() {
+        table.scroll-to-top();
+        grid-view.scroll-to-top();
+    }
+
+    // For screenshots: 1 dark, 2 light, 0 follow the system.
+    public function set-scheme(scheme: int) {
+        Palette.color-scheme = scheme == 1 ? ColorScheme.dark : scheme == 2 ? ColorScheme.light : ColorScheme.unknown;
+    }
+
+    title: "findex";
+    preferred-width: 1180px;
+    preferred-height: 720px;
+    min-width: 620px;
+    min-height: 360px;
+    background: Theme.window;
+    default-font-size: 14px;
+
+    login := Login {
+        visible: !root.logged-in;
+        server <=> root.server;
+        user <=> root.user;
+        password <=> root.password;
+        busy: root.login-busy;
+        error: root.login-error;
+        submit => { root.login(); }
+    }
+
+    keys := FocusScope {
+        visible: root.logged-in;
+        enabled: root.logged-in;
+        // Shortcuts that work wherever the focus is.
+        capture-key-pressed(e) => {
+            if root.dialog-open { return reject; }
+            if e.modifiers.control && (e.text == "l" || e.text == "L") { root.focus-search(); return accept; }
+            if e.text == Key.F5 { root.search-now(); return accept; }
+            if search.has-focus {
+                if e.text == Key.DownArrow || e.text == Key.PageDown {
+                    table.focus-results();
+                    table.move-selection(1);
+                    return accept;
+                }
+                if e.text == Key.Return && root.selected >= 0 {
+                    ResultActions.act(root.selected, "open");
+                    return accept;
+                }
+                if e.text == Key.Escape && root.query != "" {
+                    root.clear-query();
+                    return accept;
+                }
+            }
+            reject
+        }
+
+        // Placed explicitly, so the window's size never depends on what's inside.
+        VerticalLayout {
+            x: 0;
+            y: 0;
+            width: parent.width;
+            height: parent.height;
+            // Top bar.
+            Rectangle {
+                height: 56px;
+                background: Theme.window;
+                HorizontalLayout {
+                    padding-left: 14px;
+                    padding-right: 12px;
+                    padding-top: 10px;
+                    padding-bottom: 10px;
+                    spacing: 8px;
+                    home := Rectangle {
+                        width: home-row.preferred-width + 12px;
+                        border-radius: 4px;
+                        background: home-touch.has-hover ? Theme.hover : transparent;
+                        home-touch := TouchArea {
+                            clicked => { root.home(); }
+                        }
+                        home-row := HorizontalLayout {
+                            padding-left: 6px;
+                            spacing: 8px;
+                            Logo { y: (parent.height - self.height) / 2; }
+                            Text {
+                                text: "findex";
+                                font-size: 17px;
+                                font-weight: 600;
+                                color: Theme.text;
+                                vertical-alignment: center;
+                            }
+                        }
+                        Tooltip { TipBox { text: "Back to a fresh search"; } }
+                    }
+                    Rectangle { width: 6px; }
+                    search := LineEdit {
+                        text <=> root.query;
+                        placeholder-text: "Search files and folders on all your devices   (Ctrl+L)";
+                        font-size: 14px;
+                        horizontal-stretch: 1;
+                        edited(t) => { root.edited(t); }
+                        accepted => {
+                            if root.selected >= 0 { ResultActions.act(root.selected, "open"); }
+                        }
+                    }
+                    Rectangle { width: 6px; }
+                    BarButton {
+                        text: "Sources";
+                        tip: "Devices, Volumes and disks";
+                        clicked => { root.show-sources(); }
+                    }
+                    BarButton {
+                        text: root.grid ? "Details" : "Thumbnails";
+                        tip: "Switch between the details table and thumbnails";
+                        clicked => { root.toggle-grid(); }
+                    }
+                    BarButton {
+                        text: "?";
+                        tip: "Search syntax and keys";
+                        clicked => { root.show-help(); }
+                    }
+                    BarButton {
+                        text: "Log out";
+                        clicked => { root.logout(); }
+                    }
+                }
+                Rectangle {
+                    y: parent.height - 1px;
+                    height: 1px;
+                    background: Theme.divider;
+                }
+                if root.searching: ProgressIndicator {
+                    y: parent.height - 2px;
+                    height: 2px;
+                    indeterminate: true;
+                }
+            }
+
+            HorizontalLayout {
+                vertical-stretch: 1;
+                // Narrow windows give the sidebar's room to the Results.
+                Sidebar {
+                    visible: root.width >= 800px;
+                    width: self.visible ? 210px : 0px;
+                    filters: root.filters;
+                    locations: root.locations;
+                    bookmarks: root.bookmarks;
+                    error: root.prefs-error;
+                }
+                Rectangle {
+                    horizontal-stretch: 1;
+                    table := ResultsTable {
+                        visible: !root.grid;
+                        rows: root.rows;
+                        columns: root.columns;
+                        choices: root.choices;
+                        columns-width: root.columns-width;
+                        sort-key: root.sort-key;
+                        sort-desc: root.sort-desc;
+                        selected <=> root.selected;
+                        sort-by(k) => { root.sort-by(k); }
+                        toggle-column(k) => { root.toggle-column(k); }
+                        resize-column(i, w) => { root.resize-column(i, w); }
+                        rows-shown(f, l) => { if !root.grid { root.rows-shown(f, l); } }
+                        focus-search => { root.focus-search(); }
+                        copy-selected => { root.copy-selected(); }
+                        open-folder-selected => { root.open-folder-selected(); }
+                    }
+                    grid-view := ResultsGrid {
+                        visible: root.grid;
+                        rows: root.rows;
+                        selected <=> root.selected;
+                        rows-shown(f, l) => { if root.grid { root.rows-shown(f, l); } }
+                    }
+                }
+            }
+
+            // Status bar: counts, the selection or a message, size and "Load all".
+            Rectangle {
+                height: 30px;
+                background: Theme.sidebar;
+                Rectangle {
+                    y: 0;
+                    height: 1px;
+                    background: Theme.divider;
+                }
+                HorizontalLayout {
+                    padding-left: 14px;
+                    padding-right: 10px;
+                    spacing: 14px;
+                    Text {
+                        width: 34%;
+                        text: root.status-error != "" ? root.status-error : root.status-counts;
+                        color: root.status-error != "" ? Theme.danger : Theme.text;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    Text {
+                        horizontal-stretch: 1;
+                        text: root.status-middle;
+                        color: Theme.text-dim;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    if root.load-all-text != "": Rectangle {
+                        width: load-label.preferred-width + 20px;
+                        height: 22px;
+                        y: 4px;
+                        border-radius: 4px;
+                        border-width: 1px;
+                        border-color: Theme.stroke;
+                        background: load-touch.has-hover && !root.load-all-busy ? Theme.hover : transparent;
+                        load-touch := TouchArea {
+                            enabled: !root.load-all-busy;
+                            clicked => { root.load-all(); }
+                        }
+                        load-label := Text {
+                            text: root.load-all-text;
+                            font-size: 12px;
+                            color: root.load-all-busy ? Theme.text-dim : Theme.accent;
+                        }
+                    }
+                    Text {
+                        text: root.status-time;
+                        color: Theme.text-faint;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        text: root.status-size;
+                        color: Theme.text-dim;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                        horizontal-alignment: right;
+                        min-width: 90px;
+                    }
+                }
+            }
+        }
+
+        if root.dialog-open: EditDialog {
+            title: root.dialog-title;
+            fields: root.dialog-fields;
+            label-a: root.dialog-label-a;
+            label-b: root.dialog-label-b;
+            hint-b: root.dialog-hint-b;
+            a <=> root.dialog-a;
+            b <=> root.dialog-b;
+            save => { root.dialog-save(); }
+            cancel => { root.dialog-open = false; }
+        }
+    }
+}
