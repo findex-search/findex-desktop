@@ -14,7 +14,10 @@ use crate::session::{self, Session};
 use crate::sidebar::{self, Dialog, Pick, Scope, Side};
 use crate::thumbs::{Done, Thumbs};
 use crate::worker::{self, Response};
-use crate::{HelpWindow, MainWindow, MenuState, PropertiesWindow, ResultActions, SideActions};
+use crate::{
+    HelpWindow, MainWindow, MenuState, PathFormatsWindow, PropertiesWindow, ResultActions,
+    SideActions,
+};
 
 /// What background threads send to the UI thread.
 pub enum Msg {
@@ -62,6 +65,9 @@ pub struct App {
     pub ui: MainWindow,
     pub props_ui: PropertiesWindow,
     pub help_ui: HelpWindow,
+    pub formats_ui: PathFormatsWindow,
+    /// The format open in the Path formats dialog.
+    pub formats_current: Option<usize>,
     config_path: PathBuf,
     pub config: Config,
     pub session: Option<Session>,
@@ -82,6 +88,8 @@ impl App {
             ui: MainWindow::new()?,
             props_ui: PropertiesWindow::new()?,
             help_ui: HelpWindow::new()?,
+            formats_ui: PathFormatsWindow::new()?,
+            formats_current: None,
             config_path,
             config,
             session: None,
@@ -333,9 +341,13 @@ impl App {
             return;
         };
         let api = s.api.clone();
+        // A Path format may map it onto this computer (a mounted share).
+        let local = matches!(action, "open" | "folder")
+            .then(|| self.mapped_local(&h))
+            .flatten();
         match action {
-            "open" => crate::actions::open(&api, &h, note),
-            "folder" => crate::actions::open_folder(&h, note),
+            "open" => crate::actions::open(&api, &h, local.as_deref(), note),
+            "folder" => crate::actions::open_folder(&h, local.as_deref(), note),
             "download" => crate::actions::save_to_downloads(&api, &h, note),
             "copy-path" => self.copy(h.path(), "Path"),
             "copy-name" => self.copy(h.name.clone(), "Name"),
@@ -357,9 +369,11 @@ impl App {
             .as_ref()
             .and_then(|s| usize::try_from(row).ok().and_then(|i| s.hits.get(i)));
         hit.map(|h| MenuState {
-            local_folder: crate::actions::local_folder(&h).is_some(),
+            local_folder: crate::actions::local_folder(&h, self.mapped_local(&h).as_deref())
+                .is_some(),
             guid: h.volume_parent_path.is_some(),
             download: crate::actions::can_download(&h),
+            formats: ModelRc::new(VecModel::from(self.path_choices(&h))),
         })
         .unwrap_or_default()
     }
@@ -370,6 +384,11 @@ impl App {
             self.config.columns = s.cols.iter().map(|c| c.key().to_owned()).collect();
             self.config.widths.clone_from(&s.widths);
         }
+        self.save_config_soon();
+    }
+
+    /// Writes search.json a moment after the last change.
+    pub fn save_config_soon(&mut self) {
         self.save_timer.start(
             slint::TimerMode::SingleShot,
             std::time::Duration::from_millis(600),

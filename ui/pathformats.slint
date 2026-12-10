@@ -1,0 +1,250 @@
+// The Path formats dialog: the user's own conversions of Result paths ("Copy as …").
+
+import { Button, ComboBox, LineEdit, ScrollView, Switch, Palette } from "std-widgets.slint";
+import { Theme, Caption } from "theme.slint";
+
+export struct FormatItem {
+    name: string,
+    summary: string,
+}
+
+component Label inherits Text {
+    font-size: 12px;
+    color: Theme.text-dim;
+}
+
+component Hint inherits Text {
+    font-size: 12px;
+    color: Theme.text-faint;
+    wrap: word-wrap;
+}
+
+export component PathFormatsWindow inherits Window {
+    in property <[FormatItem]> formats;
+    in property <int> current: -1;
+    in-out property <string> name;
+    in-out property <string> device;
+    in-out property <string> mount;
+    in-out property <string> pattern;
+    in-out property <string> replacement;
+    in-out property <int> separator;
+    in-out property <bool> advanced;
+    in property <string> regex-error;
+    in property <string> preview-from;
+    in property <string> preview-to;
+    callback select(index: int);
+    callback add();
+    callback add-preset();
+    callback remove();
+    callback edited();
+    callback close-requested();
+
+    // For screenshots: 1 dark, 2 light, 0 follow the system.
+    public function set-scheme(scheme: int) {
+        Palette.color-scheme = scheme == 1 ? ColorScheme.dark : scheme == 2 ? ColorScheme.light : ColorScheme.unknown;
+    }
+
+    title: "Path formats";
+    preferred-width: 860px;
+    preferred-height: 600px;
+    min-width: 520px;
+    min-height: 320px;
+    background: Theme.window;
+    default-font-size: 14px;
+
+    FocusScope {
+        key-pressed(e) => {
+            if e.text == Key.Escape { root.close-requested(); return accept; }
+            reject
+        }
+        HorizontalLayout {
+            // The list.
+            Rectangle {
+                width: 240px;
+                background: Theme.sidebar;
+                VerticalLayout {
+                    padding: 12px;
+                    spacing: 8px;
+                    Text {
+                        text: "Path formats";
+                        font-size: 18px;
+                        font-weight: 600;
+                        color: Theme.text;
+                    }
+                    Hint { text: "\"Copy as …\" in the Results menu. Kept on this computer only."; }
+                    list := ScrollView {
+                        vertical-stretch: 1;
+                        VerticalLayout {
+                            width: list.visible-width;
+                            spacing: 2px;
+                            alignment: start;
+                            for f[i] in root.formats: Rectangle {
+                                height: 48px;
+                                border-radius: 4px;
+                                background: i == root.current ? Theme.selected : t.has-hover ? Theme.hover : transparent;
+                                t := TouchArea {
+                                    clicked => { root.select(i); }
+                                }
+                                if i == root.current: Rectangle {
+                                    x: 0;
+                                    width: 3px;
+                                    height: 18px;
+                                    border-radius: 1.5px;
+                                    background: Theme.accent;
+                                }
+                                VerticalLayout {
+                                    padding-left: 12px;
+                                    padding-right: 8px;
+                                    alignment: center;
+                                    Text {
+                                        text: f.name == "" ? "(no name)" : f.name;
+                                        font-size: 13px;
+                                        color: Theme.text;
+                                        overflow: elide;
+                                    }
+                                    Text {
+                                        text: f.summary;
+                                        font-size: 11px;
+                                        color: Theme.text-faint;
+                                        overflow: elide;
+                                    }
+                                }
+                            }
+                            if root.formats.length == 0: Hint { text: "No formats yet."; }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        Button {
+                            text: "Add";
+                            clicked => { root.add(); }
+                        }
+                        Button {
+                            text: "Delete";
+                            enabled: root.current >= 0;
+                            clicked => { root.remove(); }
+                        }
+                    }
+                    Button {
+                        text: "Add: NAS root on N:\\";
+                        clicked => { root.add-preset(); }
+                    }
+                }
+                Rectangle {
+                    x: parent.width - 1px;
+                    width: 1px;
+                    background: Theme.divider;
+                }
+            }
+
+            // The editor.
+            if root.current < 0: Rectangle {
+                horizontal-stretch: 1;
+                Hint {
+                    text: "Add a format, or pick one on the left.";
+                    horizontal-alignment: center;
+                }
+            }
+            if root.current >= 0: editor := ScrollView {
+                horizontal-stretch: 1;
+                VerticalLayout {
+                    width: editor.visible-width;
+                    padding: 20px;
+                    spacing: 8px;
+                    alignment: start;
+                    Label { text: "Name"; }
+                    LineEdit {
+                        text <=> root.name;
+                        placeholder-text: "e.g. NAS share";
+                        edited => { root.edited(); }
+                    }
+                    Rectangle { height: 6px; }
+                    HorizontalLayout {
+                        Switch {
+                            text: "Advanced (regex)";
+                            checked <=> root.advanced;
+                            toggled => { root.edited(); }
+                        }
+                    }
+                    Rectangle { height: 4px; }
+                    Label { text: root.advanced ? "Device (empty: any)" : "Device"; }
+                    LineEdit {
+                        text <=> root.device;
+                        placeholder-text: "e.g. nas";
+                        edited => { root.edited(); }
+                    }
+                    if !root.advanced: VerticalLayout {
+                        spacing: 8px;
+                        Label { text: "Its / is mounted on this computer at"; }
+                        LineEdit {
+                            text <=> root.mount;
+                            placeholder-text: "e.g. N:\\  or  /Volumes/nas";
+                            edited => { root.edited(); }
+                        }
+                        Hint { text: "Becomes regex " + root.pattern + "  →  " + root.replacement; }
+                    }
+                    if root.advanced: VerticalLayout {
+                        spacing: 8px;
+                        Label { text: "Regex on the full path"; }
+                        LineEdit {
+                            text <=> root.pattern;
+                            placeholder-text: "e.g. ^/mnt/user/(.*)";
+                            font-family: Theme.mono;
+                            edited => { root.edited(); }
+                        }
+                        if root.regex-error != "": Text {
+                            text: root.regex-error;
+                            color: Theme.danger;
+                            font-size: 12px;
+                            font-family: Theme.mono;
+                            wrap: word-wrap;
+                        }
+                        Label { text: "Replacement ($1, ${name} for groups)"; }
+                        LineEdit {
+                            text <=> root.replacement;
+                            placeholder-text: "e.g. \\\\nas\\share\\$1";
+                            font-family: Theme.mono;
+                            edited => { root.edited(); }
+                        }
+                        Label { text: "Separator for the converted part"; }
+                        HorizontalLayout {
+                            alignment: start;
+                            ComboBox {
+                                width: 200px;
+                                model: ["Keep", "\\  (Windows)", "/  (Unix)"];
+                                current-index <=> root.separator;
+                                selected => { root.edited(); }
+                            }
+                        }
+                    }
+                    Rectangle { height: 10px; }
+                    Caption { text: "PREVIEW (SELECTED RESULT)"; }
+                    Rectangle {
+                        border-radius: 6px;
+                        background: Theme.card;
+                        border-width: 1px;
+                        border-color: Theme.stroke;
+                        VerticalLayout {
+                            padding: 12px;
+                            spacing: 6px;
+                            Text {
+                                text: root.preview-from == "" ? "Select a Result to preview it." : root.preview-from;
+                                font-family: Theme.mono;
+                                font-size: 12px;
+                                color: Theme.text-dim;
+                                wrap: word-wrap;
+                            }
+                            if root.preview-from != "": Text {
+                                text: "→  " + root.preview-to;
+                                font-family: Theme.mono;
+                                font-size: 13px;
+                                color: root.preview-to == "(doesn't match)" ? Theme.text-faint : Theme.accent;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -106,6 +106,7 @@ fn results(app: &App) {
                 s.showing_message = false;
                 s.show_middle(&a.ui);
             }
+            a.refresh_format_preview();
         });
     });
     ui.on_copy_selected(|| {
@@ -123,6 +124,8 @@ fn results(app: &App) {
     let (actions, _) = globals(ui);
     actions.on_act(|row, action| with_app(move |a| a.act(row, &action)));
     actions.on_prepare_menu(menu_state);
+    actions.on_copy_as(|row, format| with_app(move |a| a.copy_as(row, format)));
+    actions.on_edit_formats(|| with_app(App::show_formats));
 }
 
 fn sidebar(app: &App) {
@@ -141,6 +144,13 @@ fn windows(app: &App) {
     app.props_ui.on_close_requested(|| {
         with_app(|a| drop(a.props_ui.hide()));
     });
+    let f = &app.formats_ui;
+    f.on_select(|i| with_app(move |a| a.select_format(i)));
+    f.on_add(|| with_app(|a| a.add_format(false)));
+    f.on_add_preset(|| with_app(|a| a.add_format(true)));
+    f.on_remove(|| with_app(App::remove_format));
+    f.on_edited(|| with_app(App::format_edited));
+    f.on_close_requested(|| with_app(|a| drop(a.formats_ui.hide())));
     app.help_ui.on_close_requested(|| {
         with_app(|a| drop(a.help_ui.hide()));
     });

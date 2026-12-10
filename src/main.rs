@@ -28,6 +28,8 @@ mod format;
 mod help;
 mod hits;
 mod locations;
+mod pathfmt;
+mod pathfmt_ui;
 mod prefs;
 mod session;
 #[cfg(feature = "shots")]

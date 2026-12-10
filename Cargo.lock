@@ -1286,6 +1286,7 @@ dependencies = [
  "fontique",
  "image",
  "opener",
+ "regex",
  "serde",
  "serde_json",
  "slint",

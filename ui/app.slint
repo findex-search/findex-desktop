@@ -4,10 +4,11 @@ import { Button, LineEdit, ProgressIndicator, Palette } from "std-widgets.slint"
 import { Theme, Logo, SearchGlyph, TipBox } from "theme.slint";
 import { Login } from "login.slint";
 import { Sidebar, SideItem, SideActions } from "sidebar.slint";
-import { ResultsTable, ResultsGrid, Row, Column, ColumnChoice, MenuState, ResultActions } from "results.slint";
+import { ResultsTable, ResultsGrid, Row, Column, ColumnChoice, MenuState, PathChoice, ResultActions } from "results.slint";
 import { EditDialog } from "dialogs.slint";
 
-export { Row, Column, ColumnChoice, MenuState, ResultActions, SideItem, SideActions }
+export { Row, Column, ColumnChoice, MenuState, PathChoice, ResultActions, SideItem, SideActions }
+export { PathFormatsWindow, FormatItem } from "pathformats.slint";
 export { PropertiesWindow, DeviceCard, VolumeCard } from "properties.slint";
 export { HelpWindow, HelpRow } from "help.slint";
 
@@ -212,6 +213,11 @@ export component MainWindow inherits Window {
                         }
                     }
                     Rectangle { width: 6px; }
+                    BarButton {
+                        text: "Path formats";
+                        tip: "Copy Result paths in your own formats (mounted shares, …)";
+                        clicked => { ResultActions.edit-formats(); }
+                    }
                     BarButton {
                         text: root.grid ? "Details" : "Thumbnails";
                         tip: "Switch between the details table and thumbnails";

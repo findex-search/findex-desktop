@@ -1,16 +1,19 @@
 //! What a Result can do: open it (locally or fetched through the Server), open its folder, save
 //! it to Downloads. Slow work runs on its own thread and reports back with a status message.
 
+use std::path::{Path, PathBuf};
+
 use crate::api::{Api, Hit};
 
 /// Sends a status bar message to the UI (from any thread).
 pub type Notify = fn(String);
 
 /// Opens a Result: the local File when it exists on this computer, else a copy fetched from its
-/// Device through the Server (into the temp folder).
-pub fn open(api: &Api, hit: &Hit, notify: Notify) {
-    let path = hit.path();
-    if std::path::Path::new(&path).exists() {
+/// Device through the Server (into the temp folder). `local` is the same File as a Path format
+/// maps it onto this computer (a mounted share), when that exists.
+pub fn open(api: &Api, hit: &Hit, local: Option<&Path>, notify: Notify) {
+    let path = local.map_or_else(|| hit.path(), |p| p.to_string_lossy().into_owned());
+    if Path::new(&path).exists() {
         if let Err(e) = opener::open(&path) {
             notify(format!("Can't open {path}: {e}"));
         }
@@ -47,16 +50,22 @@ pub fn open(api: &Api, hit: &Hit, notify: Notify) {
     });
 }
 
-/// The Result's folder when it exists on this computer.
+/// The Result's folder when it exists on this computer (directly, or through `local`, the
+/// Result's path as a Path format maps it here).
 #[must_use]
-pub fn local_folder(hit: &Hit) -> Option<std::path::PathBuf> {
-    let folder = std::path::PathBuf::from(&hit.parent_path);
+pub fn local_folder(hit: &Hit, local: Option<&Path>) -> Option<PathBuf> {
+    if let Some(parent) = local.and_then(Path::parent)
+        && parent.is_dir()
+    {
+        return Some(parent.to_path_buf());
+    }
+    let folder = PathBuf::from(&hit.parent_path);
     (!hit.parent_path.is_empty() && folder.is_dir()).then_some(folder)
 }
 
 /// Opens the folder holding a Result, when it's on this computer.
-pub fn open_folder(hit: &Hit, notify: Notify) {
-    match local_folder(hit) {
+pub fn open_folder(hit: &Hit, local: Option<&Path>, notify: Notify) {
+    match local_folder(hit, local) {
         Some(folder) => {
             if let Err(e) = opener::open(&folder) {
                 notify(format!("Can't open {}: {e}", folder.display()));
@@ -97,7 +106,7 @@ pub fn save_to_downloads(api: &Api, hit: &Hit, notify: Notify) {
 }
 
 /// `name` in `dir`, or `stem (n).ext` when taken.
-fn free_name(dir: &std::path::Path, name: &str) -> std::path::PathBuf {
+fn free_name(dir: &Path, name: &str) -> PathBuf {
     let (stem, ext) = match name.rsplit_once('.') {
         Some((s, e)) if !s.is_empty() => (s.to_owned(), format!(".{e}")),
         _ => (name.to_owned(), String::new()),

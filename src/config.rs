@@ -16,6 +16,8 @@ pub struct Config {
     pub columns: Vec<String>,
     /// Column widths in logical pixels, by column key (dragged header edges).
     pub widths: std::collections::BTreeMap<String, f32>,
+    /// "Copy as …" conversions of Result paths (this computer only).
+    pub path_formats: Vec<crate::pathfmt::PathFormat>,
 }
 
 impl Config {
@@ -67,6 +69,7 @@ mod tests {
             token: "fdx_x".into(),
             columns: vec!["name".into()],
             widths: [("name".to_owned(), 320.0)].into(),
+            path_formats: vec![crate::pathfmt::preset()],
         };
         c.save(&p)?;
         assert_eq!(Config::load(&p), c);

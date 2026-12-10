@@ -52,12 +52,23 @@ pub fn run(dir: &Path) -> anyhow::Result<()> {
     let config = Config {
         server: "https://findex.example/".into(),
         token: "fdx_fixture".into(),
+        path_formats: vec![
+            crate::pathfmt::preset(),
+            crate::pathfmt::PathFormat {
+                name: "NAS share".into(),
+                device: "nas".into(),
+                pattern: "^/mnt/disk5/(.*)".into(),
+                replacement: r"\\nas\share\$1".into(),
+                separator: crate::pathfmt::Separator::Backslash,
+                mount: String::new(),
+            },
+        ],
         ..Config::default()
     };
     let tmp = std::env::temp_dir().join(format!("findex-shots-{}.json", std::process::id()));
     App::install(tmp, config)?;
     let w = |i: usize| windows.borrow().get(i).cloned();
-    let (Some(main), Some(props), Some(help)) = (w(0), w(1), w(2)) else {
+    let (Some(main), Some(props), Some(help), Some(formats)) = (w(0), w(1), w(2), w(3)) else {
         anyhow::bail!("windows missing");
     };
     with_app(|a| {
@@ -73,11 +84,13 @@ pub fn run(dir: &Path) -> anyhow::Result<()> {
             a.ui.invoke_set_scheme(scheme);
             a.props_ui.invoke_set_scheme(scheme);
             a.help_ui.invoke_set_scheme(scheme);
+            a.formats_ui.invoke_set_scheme(scheme);
             a.ui.set_selected(3);
         });
         snap(&main, 1280, 760, &dir.join(format!("main-{tag}.png")))?;
         // Right-click a Result: its menu.
-        click(&main, 400.0, 88.0 + 30.0 * 5.5, PointerEventButton::Right);
+        // Row 4 is on the nas: its menu offers "Copy as …".
+        click(&main, 400.0, 88.0 + 30.0 * 4.5, PointerEventButton::Right);
         snap(&main, 1280, 760, &dir.join(format!("menu-{tag}.png")))?;
         click(&main, 640.0, 745.0, PointerEventButton::Left);
         // Grid with thumbnails.
@@ -144,6 +157,38 @@ pub fn run(dir: &Path) -> anyhow::Result<()> {
             300,
             &dir.join(format!("props-small-{tag}.png")),
         )?;
+        with_app(|a| {
+            a.ui.set_selected(4);
+            a.show_formats();
+        });
+        snap(
+            &formats,
+            860,
+            600,
+            &dir.join(format!("formats-simple-{tag}.png")),
+        )?;
+        with_app(|a| a.select_format(1));
+        snap(
+            &formats,
+            860,
+            600,
+            &dir.join(format!("formats-advanced-{tag}.png")),
+        )?;
+        with_app(|a| {
+            a.formats_ui.set_pattern("^/mnt/(disk5".into());
+            a.format_edited();
+        });
+        snap(
+            &formats,
+            860,
+            600,
+            &dir.join(format!("formats-error-{tag}.png")),
+        )?;
+        with_app(|a| {
+            a.formats_ui.set_pattern("^/mnt/disk5/(.*)".into());
+            a.format_edited();
+            a.select_format(0);
+        });
         with_app(|a| a.show_help());
         snap(&help, 780, 660, &dir.join(format!("help-{tag}.png")))?;
     }
@@ -222,7 +267,7 @@ const NAMES: &[&str] = &[
     "DSC_0001.JPG",
     "Cargo.toml",
     "wallpaper.webp",
-    "movie.mkv",
+    "holiday.mp4",
 ];
 
 fn hit(i: usize) -> Hit {
@@ -233,7 +278,11 @@ fn hit(i: usize) -> Hit {
             format!(r"C:\Users\alex\Documents\Folder {}", i / 3),
             Some(r"\\?\Volume{0a1b2c3d-0000-4000-8000-000000000001}\Users\alex".to_owned()),
         ),
-        1 => ("nas", format!("/mnt/pool/media/set-{}", i / 3), None),
+        1 => (
+            "nas",
+            format!("/mnt/disk5/media/Videos/set-{}", i / 3),
+            None,
+        ),
         _ => ("phone", "/storage/emulated/0/DCIM/Camera".to_owned(), None),
     };
     let folder = !name.contains('.');

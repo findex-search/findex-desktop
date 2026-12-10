@@ -37,17 +37,26 @@ export struct ColumnChoice {
     fixed: bool,
 }
 
+// A "Copy as …" entry: a Path format that applies to the Result.
+export struct PathChoice {
+    label: string,
+    index: int,
+}
+
 // What the Result menu may offer for the Result it was opened on.
 export struct MenuState {
     local-folder: bool,
     guid: bool,
     download: bool,
+    formats: [PathChoice],
 }
 
 export global ResultActions {
     // "open", "folder", "copy-path", "copy-name", "copy-folder", "copy-guid", "download".
     callback act(row: int, action: string);
     callback prepare-menu(row: int) -> MenuState;
+    callback copy-as(row: int, format: int);
+    callback edit-formats();
 }
 
 global Cells {
@@ -96,11 +105,20 @@ component ResultMenu inherits ContextMenuArea {
             enabled: root.state.guid;
             activated => { ResultActions.act(root.target, "copy-guid"); }
         }
+        for f in root.state.formats: MenuItem {
+            title: "Copy as " + f.label;
+            activated => { ResultActions.copy-as(root.target, f.index); }
+        }
         MenuSeparator { }
         MenuItem {
             title: "Download to Downloads";
             enabled: root.state.download;
             activated => { ResultActions.act(root.target, "download"); }
+        }
+        MenuSeparator { }
+        MenuItem {
+            title: "Edit path formats…";
+            activated => { ResultActions.edit-formats(); }
         }
     }
 }

@@ -21,7 +21,9 @@ results scroll smoothly.
 - Status bar like the Everything app's: matches, folders/files, total size.
 - **Open** a result: the local file when it's on this computer, else a copy fetched from its
   device through your Server. Copy path, name or volume GUID path, open the containing folder,
-  download to Downloads.
+  download to Downloads. **Path formats** add "Copy as …" entries: map a device's paths onto
+  this computer (e.g. the NAS's `/` mounted at `N:\`), with a simple mode or your own regex;
+  Open then uses the mapped local file when it exists.
 - Keyboard: type, ↓ into the results, ↑/↓/PgUp/PgDn, Enter opens, Ctrl+C copies the path,
   Ctrl+O opens the folder, `/` or Ctrl+L back to the search box, F5, Esc clears.
 - Logs in once with your findex user; keeps an API Token (never the password) in your config
