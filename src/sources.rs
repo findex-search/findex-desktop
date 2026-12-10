@@ -157,10 +157,20 @@ fn volume_card(
         .as_ref()
         .and_then(|k| k.label.clone())
         .filter(|l| !l.is_empty());
-    let mount = plain_root(&v.mount_point);
+    // The indexed folder names the Volume; the Mount Point is often a shared parent (`/mnt`,
+    // `/storage`) that tells Volumes apart badly.
+    let place = if v.index_roots.is_empty() {
+        plain_root(&v.mount_point)
+    } else {
+        v.index_roots
+            .iter()
+            .map(|r| plain_root(r))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
     let title = match label {
-        Some(l) => format!("{l} ({mount})"),
-        None => mount,
+        Some(l) => format!("{l} ({place})"),
+        None => place,
     };
     let mut general = vec![
         kv("Type", kind(v)),
