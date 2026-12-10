@@ -138,11 +138,15 @@ fn sidebar(app: &App) {
 }
 
 fn windows(app: &App) {
-    app.props_ui.on_refresh(|| with_app(App::refresh_sources));
-    app.props_ui
-        .on_toggled(|d, v, on| with_app(move |a| a.toggle_volume(d, v, on)));
-    app.props_ui.on_close_requested(|| {
-        with_app(|a| drop(a.props_ui.hide()));
+    let p = &app.props_ui;
+    p.on_refresh(|| with_app(App::refresh_sources));
+    p.on_toggled(|d, v, on| with_app(move |a| a.toggle_volume(d, v, on)));
+    p.on_ok(|| with_app(|a| a.apply_properties(true)));
+    p.on_apply(|| with_app(|a| a.apply_properties(false)));
+    p.on_cancel(|| with_app(App::cancel_properties));
+    p.window().on_close_requested(|| {
+        with_app(App::cancel_properties);
+        slint::CloseRequestResponse::HideWindow
     });
     let f = &app.formats_ui;
     f.on_select(|i| with_app(move |a| a.select_format(i)));

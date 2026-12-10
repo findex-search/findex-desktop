@@ -1,23 +1,34 @@
-// The Properties dialog of a Location: the Devices and Volumes behind it (state, capacity,
-// disk, SMART, "In search").
+// A Location's Properties, in the spirit of Windows' drive Properties (Fluent style): a list of
+// Devices and their Volumes, and one scrollable page per Volume with its space ring, hardware
+// and the "In search" switch. Changes apply with Apply or OK; Cancel drops them.
 
-import { Button, ScrollView, Spinner, Switch } from "std-widgets.slint";
-import { Palette } from "std-widgets.slint";
-import { Theme, CapacityBar, Caption, TipBox } from "theme.slint";
+import { Button, CheckBox, ScrollView, Palette } from "std-widgets.slint";
+import { Theme, Caption, CapacityBar } from "theme.slint";
+
+export struct Kv {
+    key: string,
+    value: string,
+}
 
 export struct VolumeCard {
-    label: string,
-    filesystem: string,
-    stats: string,
-    in-search: bool,
-    has-bar: bool,
+    title: string,
+    roots: string,
+    general: [Kv],
+    has-space: bool,
     used: float,
-    capacity: string,
-    facts: string,
-    smart: string,
+    used-bytes: string,
+    used-size: string,
+    free-bytes: string,
+    free-size: string,
+    capacity-bytes: string,
+    capacity-size: string,
+    // "289 GB free of 931 GB" (or the item count).
+    summary: string,
+    hardware: [Kv],
     failing: bool,
-    // "Key: value" lines with every disk field, serial included.
-    details: string,
+    in-search: bool,
+    // `in-search` differs from the Server's and waits for Apply.
+    changed: bool,
 }
 
 export struct DeviceCard {
@@ -27,183 +38,261 @@ export struct DeviceCard {
     // 0 offline, 1 online, 2 standby, 3 syncing, 4 sending.
     state-kind: int,
     seen: string,
-    has-bar: bool,
+    has-space: bool,
     used: float,
     capacity: string,
     volumes: [VolumeCard],
 }
 
-component VolumeView inherits VerticalLayout {
-    in property <VolumeCard> volume;
-    callback toggled(on: bool);
-    property <bool> open;
-    spacing: 6px;
-    HorizontalLayout {
-        spacing: 10px;
-        VerticalLayout {
-            spacing: 2px;
-            horizontal-stretch: 1;
-            HorizontalLayout {
-                spacing: 8px;
-                Text {
-                    text: root.volume.label;
-                    font-family: Theme.mono;
-                    font-size: 13px;
-                    color: Theme.text;
-                    overflow: elide;
-                    horizontal-stretch: 1;
-                    vertical-alignment: center;
-                }
-            }
-            Text {
-                text: (root.volume.filesystem == "" ? "" : root.volume.filesystem + " · ") + root.volume.stats;
-                font-size: 12px;
-                color: Theme.text-dim;
-                overflow: elide;
-            }
-        }
-        Switch {
-            text: "In search";
-            checked: root.volume.in-search;
-            toggled => { root.toggled(self.checked); }
-            Tooltip {
-                TipBox { text: "Hides this Volume from everyone's search; its Entries stay. What gets indexed is chosen on the Device itself."; }
-            }
-        }
+// A drive glyph.
+component DriveIcon inherits Path {
+    in property <color> tint: Theme.dark ? #9aa4b2 : #5f6b7a;
+    width: 28px;
+    height: 28px;
+    viewbox-width: 24;
+    viewbox-height: 24;
+    stroke: tint;
+    stroke-width: 1.6px;
+    fill: transparent;
+    commands: "M3 13 L5.5 5 H18.5 L21 13 V18 A1 1 0 0 1 20 19 H4 A1 1 0 0 1 3 18 Z M3 13 H21 M16.5 16 H17.5";
+}
+
+// A device glyph (monitor).
+component DeviceIcon inherits Path {
+    width: 22px;
+    height: 22px;
+    viewbox-width: 24;
+    viewbox-height: 24;
+    stroke: Theme.text-dim;
+    stroke-width: 1.6px;
+    fill: transparent;
+    commands: "M3 5 H21 V16 H3 Z M8 20 H16 M12 16 V20";
+}
+
+// Used vs free as a ring.
+component Ring inherits Rectangle {
+    in property <float> used;
+    in property <length> thickness: 14px;
+    property <float> u: clamp(root.used, 0.0001, 0.9999);
+    property <float> ex: 50 + 40 * sin(u * 360deg);
+    property <float> ey: 50 - 40 * cos(u * 360deg);
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 100;
+        viewbox-height: 100;
+        stroke: Theme.bar-track;
+        stroke-width: root.thickness;
+        fill: transparent;
+        commands: "M 50 10 A 40 40 0 1 1 49.99 10";
     }
-    if root.volume.has-bar: HorizontalLayout {
-        spacing: 10px;
-        CapacityBar {
-            used: root.volume.used;
-            width: 200px;
-            y: (parent.height - self.height) / 2;
-        }
-        Text {
-            text: root.volume.capacity;
-            font-size: 12px;
-            color: Theme.text-dim;
-            overflow: elide;
-        }
-    }
-    if root.volume.facts != "": HorizontalLayout {
-        spacing: 8px;
-        Text {
-            text: root.volume.facts;
-            font-size: 12px;
-            color: Theme.text-dim;
-            overflow: elide;
-            horizontal-stretch: 1;
-        }
-        if root.volume.details != "": Text {
-            text: root.open ? "Hide details" : "Details";
-            font-size: 12px;
-            color: Theme.accent;
-            TouchArea {
-                mouse-cursor: pointer;
-                clicked => { root.open = !root.open; }
-            }
-        }
-    }
-    if root.volume.smart != "": Text {
-        text: root.volume.smart;
-        font-size: 12px;
-        color: root.volume.failing ? Theme.danger : Theme.text-dim;
-        wrap: word-wrap;
-    }
-    if root.open: Rectangle {
-        border-radius: 4px;
-        background: Theme.dark ? #ffffff08 : #00000005;
-        HorizontalLayout {
-            padding: 10px;
-            Text {
-                text: root.volume.details;
-                font-size: 12px;
-                font-family: Theme.mono;
-                color: Theme.text-dim;
-                wrap: word-wrap;
-            }
-        }
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 100;
+        viewbox-height: 100;
+        stroke: root.used >= 0.9 ? Theme.danger : Theme.bar-fill;
+        stroke-width: root.thickness;
+        fill: transparent;
+        commands: "M 50 10 A 40 40 0 " + (root.u > 0.5 ? "1" : "0") + " 1 " + root.ex + " " + root.ey;
     }
 }
 
-component DeviceView inherits Rectangle {
-    in property <DeviceCard> device;
-    in property <bool> admin;
-    callback toggled(volume: int, on: bool);
-    border-radius: 8px;
-    background: Theme.card;
-    border-width: 1px;
-    border-color: Theme.stroke;
-    height: body.preferred-height;
+component KvRow inherits HorizontalLayout {
+    in property <string> key;
+    in property <string> value;
+    in property <color> value-color: Theme.text;
+    spacing: 12px;
+    Text {
+        width: 108px;
+        text: root.key + ":";
+        font-size: 12px;
+        color: Theme.text-dim;
+    }
+    Text {
+        text: root.value;
+        font-size: 12px;
+        color: root.value-color;
+        wrap: word-wrap;
+        horizontal-stretch: 1;
+    }
+}
 
-    body := VerticalLayout {
-        padding: 16px;
+component SpaceRow inherits HorizontalLayout {
+    in property <string> key;
+    in property <brush> swatch;
+    in property <string> bytes;
+    in property <string> size;
+    spacing: 10px;
+    Rectangle {
+        width: 12px;
+        height: 12px;
+        y: (parent.height - self.height) / 2;
+        border-radius: 2px;
+        background: root.swatch;
+        visible: root.swatch != transparent;
+    }
+    Text {
+        width: 86px;
+        text: root.key;
+        font-size: 12px;
+        color: Theme.text-dim;
+    }
+    Text {
+        text: root.bytes;
+        font-size: 12px;
+        color: Theme.text;
+        horizontal-stretch: 1;
+        horizontal-alignment: right;
+        overflow: elide;
+    }
+    Text {
+        width: 72px;
+        text: root.size;
+        font-size: 12px;
+        color: Theme.text;
+        horizontal-alignment: right;
+    }
+}
+
+component Divider inherits Rectangle {
+    height: 1px;
+    background: Theme.divider;
+}
+
+// One Volume's page.
+component VolumePage inherits VerticalLayout {
+    in property <VolumeCard> volume;
+    callback toggled(on: bool);
+    spacing: 10px;
+    HorizontalLayout {
         spacing: 12px;
+        DriveIcon { y: (parent.height - self.height) / 2; }
+        Rectangle {
+            height: 32px;
+            border-radius: 4px;
+            border-width: 1px;
+            border-color: Theme.stroke;
+            background: Theme.dark ? #ffffff0a : #ffffff;
+            HorizontalLayout {
+                padding-left: 10px;
+                padding-right: 10px;
+                Text {
+                    text: root.volume.title;
+                    font-size: 13px;
+                    color: Theme.text;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+        }
+    }
+    Divider { }
+    for g in root.volume.general: KvRow {
+        key: g.key;
+        value: g.value;
+    }
+    Divider { }
+    if root.volume.has-space: VerticalLayout {
+        spacing: 8px;
+        SpaceRow { key: "Used space:"; swatch: root.volume.used >= 0.9 ? Theme.danger : Theme.bar-fill; bytes: root.volume.used-bytes; size: root.volume.used-size; }
+        SpaceRow { key: "Free space:"; swatch: Theme.bar-track; bytes: root.volume.free-bytes; size: root.volume.free-size; }
+        Divider { }
+        SpaceRow { key: "Capacity:"; swatch: transparent; bytes: root.volume.capacity-bytes; size: root.volume.capacity-size; }
         HorizontalLayout {
-            spacing: 10px;
-            Rectangle {
-                width: 10px;
-                height: 10px;
-                y: (parent.height - self.height) / 2;
-                border-radius: 5px;
-                background: root.device.state-kind == 4 ? Theme.accent
-                    : root.device.state-kind == 3 ? Theme.warning
-                    : root.device.state-kind == 1 ? Theme.success
-                    : root.device.state-kind == 2 ? #4aa36a : Theme.text-faint;
+            alignment: center;
+            padding-top: 6px;
+            Ring {
+                width: 120px;
+                height: 120px;
+                used: root.volume.used;
             }
+        }
+        Text {
+            text: root.volume.title;
+            font-size: 12px;
+            color: Theme.text-dim;
+            horizontal-alignment: center;
+        }
+    }
+    if !root.volume.has-space: Text {
+        text: "The Device reports no disk space for this Volume.";
+        font-size: 12px;
+        color: Theme.text-faint;
+        wrap: word-wrap;
+    }
+    if root.volume.hardware.length > 0: VerticalLayout {
+        spacing: 6px;
+        Divider { }
+        Caption { text: "HARDWARE"; }
+        for h in root.volume.hardware: KvRow {
+            key: h.key;
+            value: h.value;
+            value-color: h.key == "Health" && root.volume.failing ? Theme.danger : Theme.text;
+        }
+    }
+    Divider { }
+    CheckBox {
+        text: "Include this Volume in everyone's search";
+        checked: root.volume.in-search;
+        toggled => { root.toggled(self.checked); }
+    }
+    Text {
+        text: "Hiding keeps its Entries; what gets indexed is chosen on the Device itself.";
+        font-size: 11px;
+        color: Theme.text-faint;
+        wrap: word-wrap;
+    }
+}
+
+// A Volume in the list.
+component VolumeRow inherits Rectangle {
+    in property <VolumeCard> volume;
+    callback clicked();
+    height: 52px;
+    border-radius: 4px;
+    background: t.has-hover ? Theme.hover : transparent;
+    t := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        spacing: 10px;
+        if root.volume.has-space: Ring {
+            width: 30px;
+            height: 30px;
+            y: (parent.height - self.height) / 2;
+            used: root.volume.used;
+            thickness: 4px;
+        }
+        if !root.volume.has-space: DriveIcon {
+            width: 30px;
+            height: 30px;
+            y: (parent.height - self.height) / 2;
+        }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
             Text {
-                text: root.device.name;
-                font-size: 15px;
-                font-weight: 600;
+                text: root.volume.title;
+                font-size: 13px;
                 color: Theme.text;
-                vertical-alignment: center;
-            }
-            if root.admin && root.device.owner != "": Text {
-                text: root.device.owner;
-                font-size: 12px;
-                color: Theme.text-faint;
-                vertical-alignment: center;
-            }
-            Text {
-                text: root.device.state;
-                font-size: 12px;
-                color: Theme.text-dim;
-                vertical-alignment: center;
-            }
-            Text {
-                text: root.device.seen;
-                font-size: 12px;
-                color: Theme.text-faint;
-                horizontal-alignment: right;
-                vertical-alignment: center;
                 overflow: elide;
-                horizontal-stretch: 1;
-            }
-        }
-        if root.device.has-bar: HorizontalLayout {
-            spacing: 10px;
-            CapacityBar {
-                used: root.device.used;
-                width: min(280px, parent.width * 0.4);
-                y: (parent.height - self.height) / 2;
             }
             Text {
-                text: root.device.capacity;
-                font-size: 12px;
-                color: Theme.text-dim;
+                text: root.volume.summary + (root.volume.in-search ? "" : "  ·  hidden from search") + (root.volume.changed ? "  ·  not applied" : "");
+                font-size: 11px;
+                color: root.volume.failing ? Theme.danger : Theme.text-faint;
                 overflow: elide;
             }
         }
-        for v[vi] in root.device.volumes: VerticalLayout {
-            spacing: 10px;
-            Rectangle {
-                height: 1px;
-                background: Theme.divider;
-            }
-            VolumeView {
-                volume: v;
-                toggled(on) => { root.toggled(vi, on); }
-            }
+        Text {
+            text: "›";
+            font-size: 18px;
+            color: Theme.text-faint;
+            vertical-alignment: center;
         }
     }
 }
@@ -214,83 +303,193 @@ export component PropertiesWindow inherits Window {
     in property <[DeviceCard]> devices;
     in property <bool> admin;
     in property <bool> loading;
+    in property <bool> dirty;
     in property <string> error;
+    // The open Volume page (-1: the list). A single Volume opens straight on its page.
+    in-out property <int> device-index: -1;
+    in-out property <int> volume-index: -1;
+    in property <bool> single;
     callback refresh();
     callback toggled(device: int, volume: int, on: bool);
-    callback close-requested();
+    callback ok();
+    callback cancel();
+    callback apply();
 
     // For screenshots: 1 dark, 2 light, 0 follow the system.
     public function set-scheme(scheme: int) {
         Palette.color-scheme = scheme == 1 ? ColorScheme.dark : scheme == 2 ? ColorScheme.light : ColorScheme.unknown;
     }
 
-    title: "Properties – " + root.heading;
-    preferred-width: 780px;
+    property <bool> on-page: root.device-index >= 0 && root.volume-index >= 0;
+
+    title: root.heading + " Properties";
+    preferred-width: 400px;
     preferred-height: 600px;
-    min-width: 420px;
-    min-height: 260px;
+    min-width: 340px;
+    min-height: 300px;
     background: Theme.window;
     default-font-size: 14px;
 
     FocusScope {
         key-pressed(e) => {
-            if e.text == Key.Escape { root.close-requested(); return accept; }
+            if e.text == Key.Escape { root.cancel(); return accept; }
             if e.text == Key.F5 { root.refresh(); return accept; }
             reject
         }
         VerticalLayout {
+            // Title line: Back on a Volume page reached from the list.
             HorizontalLayout {
-                padding: 16px;
-                padding-bottom: 8px;
-                spacing: 12px;
+                padding: 14px;
+                padding-bottom: 6px;
+                spacing: 8px;
+                if root.on-page && !root.single: Button {
+                    text: "‹ Back";
+                    clicked => {
+                        root.device-index = -1;
+                        root.volume-index = -1;
+                    }
+                }
                 VerticalLayout {
                     horizontal-stretch: 1;
+                    alignment: center;
                     Text {
                         text: root.heading;
-                        font-size: 20px;
-                        overflow: elide;
+                        font-size: 16px;
                         font-weight: 600;
                         color: Theme.text;
+                        overflow: elide;
                     }
-                    Text {
-                        text: root.loading ? "Loading…" : root.devices.length + (root.devices.length == 1 ? " device" : " devices");
-                        font-size: 12px;
-                        color: Theme.text-dim;
+                    if root.loading || root.error != "": Text {
+                        text: root.error != "" ? root.error : "Loading…";
+                        font-size: 11px;
+                        color: root.error != "" ? Theme.danger : Theme.text-faint;
+                        overflow: elide;
                     }
-                }
-                if root.loading: Spinner {
-                    indeterminate: true;
-                    width: 22px;
-                    height: 22px;
-                    y: (parent.height - self.height) / 2;
-                }
-                Button {
-                    text: "Refresh";
-                    enabled: !root.loading;
-                    clicked => { root.refresh(); }
-                }
-            }
-            if root.error != "": HorizontalLayout {
-                padding-left: 16px;
-                padding-right: 16px;
-                Text {
-                    text: root.error;
-                    color: Theme.danger;
-                    wrap: word-wrap;
                 }
             }
             sv := ScrollView {
                 vertical-stretch: 1;
-                VerticalLayout {
+                if root.on-page: VerticalLayout {
                     width: sv.visible-width;
                     padding: 16px;
-                    padding-top: 8px;
+                    padding-top: 6px;
+                    alignment: start;
+                    VolumePage {
+                        volume: root.devices[root.device-index].volumes[root.volume-index];
+                        toggled(on) => { root.toggled(root.device-index, root.volume-index, on); }
+                    }
+                }
+                if !root.on-page: VerticalLayout {
+                    width: sv.visible-width;
+                    padding: 12px;
+                    padding-top: 4px;
                     spacing: 12px;
                     alignment: start;
-                    for d[di] in root.devices: DeviceView {
-                        device: d;
-                        admin: root.admin;
-                        toggled(vi, on) => { root.toggled(di, vi, on); }
+                    for d[di] in root.devices: Rectangle {
+                        border-radius: 8px;
+                        background: Theme.card;
+                        border-width: 1px;
+                        border-color: Theme.stroke;
+                        height: body.preferred-height;
+                        body := VerticalLayout {
+                            padding: 10px;
+                            spacing: 4px;
+                            HorizontalLayout {
+                                padding: 4px;
+                                spacing: 10px;
+                                DeviceIcon { y: (parent.height - self.height) / 2; }
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        Text {
+                                            text: d.name;
+                                            font-size: 14px;
+                                            font-weight: 600;
+                                            color: Theme.text;
+                                        }
+                                        Rectangle {
+                                            width: 8px;
+                                            height: 8px;
+                                            y: (parent.height - self.height) / 2;
+                                            border-radius: 4px;
+                                            background: d.state-kind == 4 ? Theme.accent
+                                                : d.state-kind == 3 ? Theme.warning
+                                                : d.state-kind == 1 ? Theme.success
+                                                : d.state-kind == 2 ? #4aa36a : Theme.text-faint;
+                                        }
+                                        Text {
+                                            text: d.state + (root.admin && d.owner != "" ? "  ·  " + d.owner : "");
+                                            font-size: 12px;
+                                            color: Theme.text-dim;
+                                            overflow: elide;
+                                            horizontal-stretch: 1;
+                                        }
+                                    }
+                                    Text {
+                                        text: d.seen;
+                                        font-size: 11px;
+                                        color: Theme.text-faint;
+                                        overflow: elide;
+                                    }
+                                }
+                            }
+                            if d.has-space: HorizontalLayout {
+                                padding-left: 4px;
+                                padding-right: 4px;
+                                spacing: 10px;
+                                CapacityBar {
+                                    used: d.used;
+                                    horizontal-stretch: 1;
+                                    y: (parent.height - self.height) / 2;
+                                }
+                                Text {
+                                    text: d.capacity;
+                                    font-size: 11px;
+                                    color: Theme.text-dim;
+                                }
+                            }
+                            for v[vi] in d.volumes: VolumeRow {
+                                volume: v;
+                                clicked => {
+                                    root.device-index = di;
+                                    root.volume-index = vi;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            // Buttons, as in a Windows Properties dialog.
+            Rectangle {
+                height: 58px;
+                background: Theme.sidebar;
+                Divider { y: 0; width: parent.width; }
+                HorizontalLayout {
+                    padding: 12px;
+                    spacing: 8px;
+                    Button {
+                        text: "Refresh";
+                        enabled: !root.loading;
+                        clicked => { root.refresh(); }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    Button {
+                        text: "OK";
+                        primary: true;
+                        width: 72px;
+                        clicked => { root.ok(); }
+                    }
+                    Button {
+                        text: "Cancel";
+                        width: 72px;
+                        clicked => { root.cancel(); }
+                    }
+                    Button {
+                        text: "Apply";
+                        width: 72px;
+                        enabled: root.dirty && !root.loading;
+                        clicked => { root.apply(); }
                     }
                 }
             }

@@ -17,7 +17,8 @@ results scroll smoothly.
 - Sidebar: Filters (your own too), Locations (devices and their indexed folders) and Bookmarks,
   shared with the Web UI.
 - Thumbnails view with live previews of images from any device; right-click a Location for its
-  Properties: devices, volumes, disk capacity, SMART health and the "In search" switch.
+  Properties (like a drive's Properties in Windows): devices and volumes, used/free space with a
+  ring, disk and SMART details, and "In search" (OK / Cancel / Apply).
 - Status bar like the Everything app's: matches, folders/files, total size.
 - **Open** a result: the local file when it's on this computer, else a copy fetched from its
   device through your Server. Copy path, name or volume GUID path, open the containing folder,

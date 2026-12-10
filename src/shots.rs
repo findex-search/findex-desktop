@@ -146,16 +146,41 @@ pub fn run(dir: &Path) -> anyhow::Result<()> {
             });
             snap(
                 &props,
-                820,
-                640,
+                400,
+                600,
                 &dir.join(format!("props-{level}-{tag}.png")),
             )?;
         }
+        // The root page in a short window: it scrolls.
         snap(
             &props,
-            460,
-            300,
+            360,
+            320,
             &dir.join(format!("props-small-{tag}.png")),
+        )?;
+        // A device: drill into its second Volume and untick "In search" (pending until Apply).
+        with_app(|a| {
+            a.show_properties(1);
+            a.sources_loaded(Ok(sources_fixture()));
+            a.props_ui.set_device_index(0);
+            a.props_ui.set_volume_index(1);
+            a.toggle_volume(0, 1, false);
+        });
+        snap(
+            &props,
+            400,
+            980,
+            &dir.join(format!("props-volume-{tag}.png")),
+        )?;
+        with_app(|a| {
+            a.props_ui.set_device_index(-1);
+            a.props_ui.set_volume_index(-1);
+        });
+        snap(
+            &props,
+            400,
+            600,
+            &dir.join(format!("props-pending-{tag}.png")),
         )?;
         with_app(|a| {
             a.ui.set_selected(4);

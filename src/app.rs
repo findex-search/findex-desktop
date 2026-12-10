@@ -72,8 +72,10 @@ pub struct App {
     pub config: Config,
     pub session: Option<Session>,
     /// The Sources shown in Properties (already narrowed to `scope`).
-    sources: Option<Sources>,
-    scope: Scope,
+    pub sources: Option<Sources>,
+    pub scope: Scope,
+    /// "In search" changes waiting for Apply: (device, volume) index → on.
+    pub pending: std::collections::BTreeMap<(usize, usize), bool>,
     clipboard: Option<arboard::Clipboard>,
     save_timer: slint::Timer,
 }
@@ -95,6 +97,7 @@ impl App {
             session: None,
             sources: None,
             scope: Scope::All,
+            pending: std::collections::BTreeMap::new(),
             clipboard: None,
             save_timer: slint::Timer::default(),
         };
@@ -394,77 +397,6 @@ impl App {
             std::time::Duration::from_millis(600),
             || with_app(|a| drop(a.config.save(&a.config_path))),
         );
-    }
-
-    /// "Properties" on a Location item: the Sources behind it.
-    pub fn show_properties(&mut self, index: i32) {
-        let Some(scope) = self.session.as_ref().and_then(|s| s.side.scope(index)) else {
-            return;
-        };
-        self.scope = scope;
-        self.props_ui
-            .set_heading(crate::sources::heading(&self.scope).into());
-        self.props_ui.set_devices(ModelRc::default());
-        self.sources = None;
-        self.refresh_sources();
-    }
-
-    /// Loads the Sources again for the open Properties.
-    pub fn refresh_sources(&mut self) {
-        let Some(s) = &self.session else { return };
-        self.props_ui.set_loading(true);
-        self.props_ui.set_error("".into());
-        let _ = self.props_ui.show();
-        let api = s.api.clone();
-        std::thread::spawn(move || post(Msg::Sources(api.sources().map_err(|e| format!("{e:#}")))));
-    }
-
-    /// The "In search" switch of a Volume was flipped.
-    pub fn toggle_volume(&mut self, device: i32, volume: i32, on: bool) {
-        let (Some(s), Some(data)) = (&self.session, &self.sources) else {
-            return;
-        };
-        let ids = usize::try_from(device)
-            .ok()
-            .and_then(|d| data.devices.get(d))
-            .and_then(|d| {
-                usize::try_from(volume)
-                    .ok()
-                    .and_then(|v| d.volumes.get(v))
-                    .map(|v| (d.id, v.volume_id))
-            });
-        let Some((device_id, volume_id)) = ids else {
-            return;
-        };
-        self.props_ui.set_loading(true);
-        let api = s.api.clone();
-        // Change it, then reload so the switch shows what the Server now says.
-        std::thread::spawn(move || {
-            let r = api
-                .set_volume_hidden(device_id, volume_id, !on)
-                .and_then(|()| api.sources())
-                .map_err(|e| format!("{e:#}"));
-            post(Msg::Sources(r));
-        });
-    }
-
-    pub fn sources_loaded(&mut self, r: Result<Sources, String>) {
-        self.props_ui.set_loading(false);
-        match r {
-            Ok(data) => {
-                self.props_ui.set_admin(data.admin);
-                let shown = crate::sources::filter(&data, &self.scope);
-                self.props_ui
-                    .set_devices(ModelRc::new(VecModel::from(crate::sources::cards(&shown))));
-                self.props_ui.set_error("".into());
-                if let Some(s) = &mut self.session {
-                    s.side.tree = location_tree(&data.devices);
-                }
-                self.sources = Some(shown);
-                self.refresh_side();
-            }
-            Err(e) => self.props_ui.set_error(e.into()),
-        }
     }
 
     pub fn show_help(&self) {
