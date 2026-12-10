@@ -30,6 +30,27 @@ results scroll smoothly.
 - Logs in once with your findex user; keeps an API Token (never the password) in your config
   folder.
 
+<details>
+<summary><b>Screenshots</b> (sample data)</summary>
+
+<table>
+<tr><th>Dark</th><th>Light</th></tr>
+<tr><td align="center" valign="top"><img src="assets/screenshots/main-dark.png" alt="Results from every device as you type, with Filters, Locations and Bookmarks (dark)" width="420"><br><sub>Results from every device as you type, with Filters, Locations and Bookmarks</sub></td><td align="center" valign="top"><img src="assets/screenshots/main-light.png" alt="Results from every device as you type, with Filters, Locations and Bookmarks (light)" width="420"><br><sub>Results from every device as you type, with Filters, Locations and Bookmarks</sub></td></tr>
+<tr><td align="center" valign="top"><img src="assets/screenshots/menu-dark.png" alt="Right-click a result: open, copy path, Copy as … (Path formats), download (dark)" width="420"><br><sub>Right-click a result: open, copy path, Copy as … (Path formats), download</sub></td><td align="center" valign="top"><img src="assets/screenshots/menu-light.png" alt="Right-click a result: open, copy path, Copy as … (Path formats), download (light)" width="420"><br><sub>Right-click a result: open, copy path, Copy as … (Path formats), download</sub></td></tr>
+<tr><td align="center" valign="top"><img src="assets/screenshots/grid-dark.png" alt="Thumbnails view with live previews from any device (dark)" width="420"><br><sub>Thumbnails view with live previews from any device</sub></td><td align="center" valign="top"><img src="assets/screenshots/grid-light.png" alt="Thumbnails view with live previews from any device (light)" width="420"><br><sub>Thumbnails view with live previews from any device</sub></td></tr>
+<tr><td align="center" valign="top"><img src="assets/screenshots/location-menu-dark.png" alt="Right-click a Location for its Properties (dark)" width="420"><br><sub>Right-click a Location for its Properties</sub></td><td align="center" valign="top"><img src="assets/screenshots/location-menu-light.png" alt="Right-click a Location for its Properties (light)" width="420"><br><sub>Right-click a Location for its Properties</sub></td></tr>
+<tr><td align="center" valign="top"><img src="assets/screenshots/props-all-dark.png" alt="Properties of All locations: devices and their drives (dark)" width="420"><br><sub>Properties of All locations: devices and their drives</sub></td><td align="center" valign="top"><img src="assets/screenshots/props-all-light.png" alt="Properties of All locations: devices and their drives (light)" width="420"><br><sub>Properties of All locations: devices and their drives</sub></td></tr>
+<tr><td align="center" valign="top"><img src="assets/screenshots/props-volume-dark.png" alt="A drive's Properties: space, ring chart, disk health, In search (dark)" width="420"><br><sub>A drive's Properties: space, ring chart, disk health, In search</sub></td><td align="center" valign="top"><img src="assets/screenshots/props-volume-light.png" alt="A drive's Properties: space, ring chart, disk health, In search (light)" width="420"><br><sub>A drive's Properties: space, ring chart, disk health, In search</sub></td></tr>
+<tr><td align="center" valign="top"><img src="assets/screenshots/formats-simple-dark.png" alt="Path formats: map a device's paths onto this computer (e.g. N:\) (dark)" width="420"><br><sub>Path formats: map a device's paths onto this computer (e.g. N:\)</sub></td><td align="center" valign="top"><img src="assets/screenshots/formats-simple-light.png" alt="Path formats: map a device's paths onto this computer (e.g. N:\) (light)" width="420"><br><sub>Path formats: map a device's paths onto this computer (e.g. N:\)</sub></td></tr>
+<tr><td align="center" valign="top"><img src="assets/screenshots/help-dark.png" alt="Search syntax help (dark)" width="420"><br><sub>Search syntax help</sub></td><td align="center" valign="top"><img src="assets/screenshots/help-light.png" alt="Search syntax help (light)" width="420"><br><sub>Search syntax help</sub></td></tr>
+<tr><td align="center" valign="top"><img src="assets/screenshots/login-dark.png" alt="Log in once with your findex user (dark)" width="420"><br><sub>Log in once with your findex user</sub></td><td align="center" valign="top"><img src="assets/screenshots/login-light.png" alt="Log in once with your findex user (light)" width="420"><br><sub>Log in once with your findex user</sub></td></tr>
+<tr><td align="center" valign="top"><img src="assets/screenshots/narrow-dark.png" alt="Narrow windows hide the sidebar (dark)" width="420"><br><sub>Narrow windows hide the sidebar</sub></td><td align="center" valign="top"><img src="assets/screenshots/narrow-light.png" alt="Narrow windows hide the sidebar (light)" width="420"><br><sub>Narrow windows hide the sidebar</sub></td></tr>
+</table>
+
+Rendered with `cargo run --release --features shots -- --screenshots <dir>` (fixture data, no Server needed).
+
+</details>
+
 ## Use
 
 `findex-search [--server https://findex.example/]`. On Windows the
