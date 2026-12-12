@@ -98,6 +98,19 @@ export component Chevron inherits Path {
     commands: root.up ? "M2 8 L6 4 L10 8" : "M2 4 L6 8 L10 4";
 }
 
+// A sideways chevron (vector, so no font glyph can go missing): right, or left with `left`.
+export component SideChevron inherits Path {
+    in property <bool> left;
+    width: 10px;
+    height: 10px;
+    viewbox-width: 12;
+    viewbox-height: 12;
+    stroke: Theme.text-dim;
+    stroke-width: 1.5px;
+    fill: transparent;
+    commands: root.left ? "M8 2 L4 6 L8 10" : "M4 2 L8 6 L4 10";
+}
+
 // The app's mark: a magnifier in the accent colour.
 export component Logo inherits Rectangle {
     width: 22px;

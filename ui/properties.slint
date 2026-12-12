@@ -1,22 +1,43 @@
 // A Location's Properties, in the spirit of Windows' drive Properties (Fluent style): a list of
-// Devices and their Volumes, and one scrollable page per Volume with an overview (space ring,
-// type, filesystem, status), the "In search" switch and every Volume Property in collapsible
-// sections by prefix. Changes apply with Apply or OK; Cancel drops them.
+// Devices and their Volumes, and one page per Volume with tabs: "General" (type, filesystem,
+// status, space ring, the "In search" switch) and one tab per Volume Property group (Partition,
+// Disk, SMART ...), each scrolling on its own. Changes apply with Apply or OK; Cancel drops them.
 
 import { Button, CheckBox, ScrollView, Palette } from "std-widgets.slint";
-import { Theme, Caption, CapacityBar } from "theme.slint";
+import { Theme, CapacityBar, SideChevron } from "theme.slint";
 
 export struct Kv {
     key: string,
     value: string,
 }
 
-// One collapsible section of Volume Properties ("Disk (12)").
-export struct PropSection {
+// One SMART attribute row.
+export struct SmartAttr {
+    id: string,
+    name: string,
+    value: string,
+    worst: string,
+    threshold: string,
+    raw: string,
+    failed: bool,
+}
+
+// One tab of Volume Properties ("Disk"); `attrs` only on SMART.
+export struct PropTab {
     title: string,
     rows: [Kv],
-    // Starts expanded (screenshots).
-    open: bool,
+    attrs: [SmartAttr],
+}
+
+// A tab in the tab bar; `index` 0 is General, i > 0 is `tabs[i - 1]`.
+export struct TabItem {
+    title: string,
+    index: int,
+}
+
+// One row of tabs (they wrap like Windows' multi-row tabs).
+export struct TabRow {
+    tabs: [TabItem],
 }
 
 export struct VolumeCard {
@@ -33,7 +54,8 @@ export struct VolumeCard {
     capacity-size: string,
     // "289 GB free of 931 GB" (or the item count).
     summary: string,
-    sections: [PropSection],
+    tabs: [PropTab],
+    tab-rows: [TabRow],
     // SMART says the disk is failing.
     failing: bool,
     in-search: bool,
@@ -172,56 +194,132 @@ component Divider inherits Rectangle {
     background: Theme.divider;
 }
 
-// A section of Volume Properties that opens and closes on its header.
-component SectionView inherits VerticalLayout {
-    in property <PropSection> section;
-    property <bool> open: root.section.open;
-    spacing: 4px;
+// One tab in the tab bar: the selected one is underlined in the accent colour.
+component TabButton inherits Rectangle {
+    in property <string> title;
+    in property <bool> selected;
+    callback clicked();
+    height: 28px;
+    width: label.preferred-width + 24px;
+    border-radius: 4px;
+    background: t.has-hover && !root.selected ? Theme.hover : transparent;
+    t := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    label := Text {
+        text: root.title;
+        font-size: 12px;
+        font-weight: root.selected ? 600 : 400;
+        color: root.selected ? Theme.text : Theme.text-dim;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
+    }
     Rectangle {
-        height: 26px;
-        border-radius: 4px;
-        background: head.has-hover ? Theme.hover : transparent;
-        head := TouchArea {
-            mouse-cursor: pointer;
-            clicked => { root.open = !root.open; }
-        }
-        HorizontalLayout {
-            padding-left: 4px;
-            spacing: 6px;
-            Text {
-                width: 12px;
-                text: root.open ? "▾" : "▸";
-                font-size: 12px;
-                color: Theme.text-dim;
-                vertical-alignment: center;
-            }
-            Text {
-                text: root.section.title;
-                font-size: 12px;
-                font-weight: 600;
-                color: Theme.text;
-                vertical-alignment: center;
-                horizontal-stretch: 1;
-            }
+        y: parent.height - self.height;
+        x: (parent.width - self.width) / 2;
+        width: label.preferred-width + 8px;
+        height: 2px;
+        border-radius: 1px;
+        background: root.selected ? Theme.accent : transparent;
+    }
+}
+
+// Rows of tabs above a divider, like Windows' drive Properties.
+component TabBar inherits VerticalLayout {
+    in property <[TabRow]> rows;
+    in-out property <int> current;
+    spacing: 2px;
+    for r in root.rows: HorizontalLayout {
+        spacing: 2px;
+        alignment: start;
+        for t in r.tabs: TabButton {
+            title: t.title;
+            selected: t.index == root.current;
+            clicked => { root.current = t.index; }
         }
     }
-    if root.open: VerticalLayout {
-        padding-left: 22px;
-        padding-bottom: 4px;
-        spacing: 4px;
-        for r in root.section.rows: KvRow {
-            key: r.key;
-            value: r.value;
+    Divider { }
+}
+
+// A key/value table with zebra rows.
+component KvTable inherits VerticalLayout {
+    in property <[Kv]> rows;
+    for r[i] in root.rows: Rectangle {
+        background: Math.mod(i, 2) == 1 ? Theme.hover : transparent;
+        border-radius: 3px;
+        HorizontalLayout {
+            padding: 5px;
+            padding-left: 8px;
+            padding-right: 8px;
+            spacing: 12px;
+            Text {
+                width: 150px;
+                text: r.key;
+                font-size: 12px;
+                color: Theme.text-dim;
+                wrap: word-wrap;
+            }
+            Text {
+                text: r.value;
+                font-size: 12px;
+                color: Theme.text;
+                wrap: word-wrap;
+                horizontal-stretch: 1;
+                min-width: 0;
+            }
         }
     }
 }
 
-// One Volume's page.
-component VolumePage inherits VerticalLayout {
+component Cell inherits Text {
+    font-size: 12px;
+    color: Theme.text;
+    vertical-alignment: center;
+    overflow: elide;
+}
+
+// SMART attributes as a table: id, name, value, worst, threshold, raw.
+component SmartTable inherits VerticalLayout {
+    in property <[SmartAttr]> attrs;
+    HorizontalLayout {
+        padding: 5px;
+        padding-left: 8px;
+        padding-right: 8px;
+        spacing: 8px;
+        Cell { width: 28px; text: "ID"; color: Theme.text-dim; font-weight: 600; }
+        Cell { horizontal-stretch: 1; text: "Attribute"; color: Theme.text-dim; font-weight: 600; }
+        Cell { width: 40px; text: "Value"; color: Theme.text-dim; font-weight: 600; horizontal-alignment: right; }
+        Cell { width: 40px; text: "Worst"; color: Theme.text-dim; font-weight: 600; horizontal-alignment: right; }
+        Cell { width: 52px; text: "Thresh."; color: Theme.text-dim; font-weight: 600; horizontal-alignment: right; }
+        Cell { width: 76px; text: "Raw"; color: Theme.text-dim; font-weight: 600; horizontal-alignment: right; }
+    }
+    Divider { }
+    for a[i] in root.attrs: Rectangle {
+        background: Math.mod(i, 2) == 1 ? Theme.hover : transparent;
+        border-radius: 3px;
+        HorizontalLayout {
+            padding: 5px;
+            padding-left: 8px;
+            padding-right: 8px;
+            spacing: 8px;
+            Cell { width: 28px; text: a.id; color: Theme.text-dim; }
+            Cell { horizontal-stretch: 1; min-width: 0; text: a.name; color: a.failed ? Theme.danger : Theme.text; }
+            Cell { width: 40px; text: a.value; horizontal-alignment: right; }
+            Cell { width: 40px; text: a.worst; horizontal-alignment: right; }
+            Cell { width: 52px; text: a.threshold; horizontal-alignment: right; }
+            Cell { width: 76px; text: a.raw; horizontal-alignment: right; }
+        }
+    }
+}
+
+// The General tab: name, overview rows, space with the ring beside it, "In search", Forget.
+component GeneralTab inherits VerticalLayout {
     in property <VolumeCard> volume;
     callback toggled(on: bool);
     callback forget();
-    spacing: 10px;
+    spacing: 7px;
     HorizontalLayout {
         spacing: 12px;
         DriveIcon { y: (parent.height - self.height) / 2; }
@@ -245,32 +343,31 @@ component VolumePage inherits VerticalLayout {
         }
     }
     Divider { }
-    for g in root.volume.general: KvRow {
-        key: g.key;
-        value: g.value;
-        value-color: g.key == "Status" && root.volume.failing ? Theme.danger : Theme.text;
+    VerticalLayout {
+        spacing: 3px;
+        for g in root.volume.general: KvRow {
+            key: g.key;
+            value: g.value;
+            value-color: g.key == "Status" && root.volume.failing ? Theme.danger : Theme.text;
+        }
     }
     Divider { }
-    if root.volume.has-space: VerticalLayout {
-        spacing: 8px;
-        SpaceRow { key: "Used space:"; swatch: root.volume.used >= 0.9 ? Theme.danger : Theme.bar-fill; bytes: root.volume.used-bytes; size: root.volume.used-size; }
-        SpaceRow { key: "Free space:"; swatch: Theme.bar-track; bytes: root.volume.free-bytes; size: root.volume.free-size; }
-        Divider { }
-        SpaceRow { key: "Capacity:"; swatch: transparent; bytes: root.volume.capacity-bytes; size: root.volume.capacity-size; }
-        HorizontalLayout {
+    if root.volume.has-space: HorizontalLayout {
+        spacing: 14px;
+        VerticalLayout {
+            horizontal-stretch: 1;
             alignment: center;
-            padding-top: 6px;
-            Ring {
-                width: 120px;
-                height: 120px;
-                used: root.volume.used;
-            }
+            spacing: 6px;
+            SpaceRow { key: "Used space:"; swatch: root.volume.used >= 0.9 ? Theme.danger : Theme.bar-fill; bytes: root.volume.used-bytes; size: root.volume.used-size; }
+            SpaceRow { key: "Free space:"; swatch: Theme.bar-track; bytes: root.volume.free-bytes; size: root.volume.free-size; }
+            Divider { }
+            SpaceRow { key: "Capacity:"; swatch: transparent; bytes: root.volume.capacity-bytes; size: root.volume.capacity-size; }
         }
-        Text {
-            text: root.volume.title;
-            font-size: 12px;
-            color: Theme.text-dim;
-            horizontal-alignment: center;
+        Ring {
+            width: 76px;
+            height: 76px;
+            used: root.volume.used;
+            thickness: 12px;
         }
     }
     if !root.volume.has-space: Text {
@@ -280,10 +377,18 @@ component VolumePage inherits VerticalLayout {
         wrap: word-wrap;
     }
     Divider { }
-    CheckBox {
-        text: "Include this Volume in everyone's search";
-        checked: root.volume.in-search;
-        toggled => { root.toggled(self.checked); }
+    HorizontalLayout {
+        spacing: 8px;
+        CheckBox {
+            horizontal-stretch: 1;
+            text: "Include in everyone's search";
+            checked: root.volume.in-search;
+            toggled => { root.toggled(self.checked); }
+        }
+        Button {
+            text: "Forget this Volume…";
+            clicked => { root.forget(); }
+        }
     }
     Text {
         text: "Hiding keeps its Entries; what gets indexed is chosen on the Device itself.";
@@ -291,19 +396,71 @@ component VolumePage inherits VerticalLayout {
         color: Theme.text-faint;
         wrap: word-wrap;
     }
-    HorizontalLayout {
-        alignment: start;
-        Button {
-            text: "Forget this Volume…";
-            clicked => { root.forget(); }
+}
+
+// One Volume's page: the tab bar and the open tab, which scrolls on its own.
+component VolumePage inherits VerticalLayout {
+    in property <VolumeCard> volume;
+    in-out property <int> tab;
+    callback toggled(on: bool);
+    callback forget();
+    // A tab index from an earlier Volume falls back to General.
+    property <int> shown: root.tab > 0 && root.tab <= root.volume.tabs.length ? root.tab : 0;
+    TabBar {
+        padding-left: 12px;
+        padding-right: 12px;
+        rows: root.volume.tab-rows;
+        current <=> root.tab;
+    }
+    sv := ScrollView {
+        vertical-stretch: 1;
+        // One layout child, so the viewport takes the content's height and scrolls.
+        VerticalLayout {
+            width: sv.visible-width;
+            padding: 16px;
+            padding-top: 12px;
+            alignment: start;
+            if root.shown == 0: GeneralTab {
+                volume: root.volume;
+                toggled(on) => { root.toggled(on); }
+                forget => { root.forget(); }
+            }
+            if root.shown > 0: VerticalLayout {
+                spacing: 10px;
+                if root.volume.tabs[root.shown - 1].rows.length > 0: KvTable {
+                    rows: root.volume.tabs[root.shown - 1].rows;
+                }
+                if root.volume.tabs[root.shown - 1].attrs.length > 0: SmartTable {
+                    attrs: root.volume.tabs[root.shown - 1].attrs;
+                }
+            }
         }
     }
-    if root.volume.sections.length > 0: VerticalLayout {
-        spacing: 4px;
-        Divider { }
-        Caption { text: "PROPERTIES"; }
-        for sec in root.volume.sections: SectionView {
-            section: sec;
+}
+
+// A flat "Back" button with a vector chevron.
+component BackButton inherits Rectangle {
+    callback clicked();
+    height: 30px;
+    width: row.preferred-width;
+    border-radius: 4px;
+    border-width: 1px;
+    border-color: Theme.stroke;
+    background: t.has-hover ? Theme.hover : transparent;
+    t := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    row := HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 12px;
+        spacing: 6px;
+        SideChevron { left: true; y: (parent.height - self.height) / 2; }
+        Text {
+            text: "Back";
+            font-size: 13px;
+            color: Theme.text;
+            vertical-alignment: center;
         }
     }
 }
@@ -351,11 +508,9 @@ component VolumeRow inherits Rectangle {
                 overflow: elide;
             }
         }
-        Text {
-            text: "›";
-            font-size: 18px;
-            color: Theme.text-faint;
-            vertical-alignment: center;
+        SideChevron {
+            y: (parent.height - self.height) / 2;
+            stroke: Theme.text-faint;
         }
     }
 }
@@ -372,6 +527,8 @@ export component PropertiesWindow inherits Window {
     // The open Volume page (-1: the list). A single Volume opens straight on its page.
     in-out property <int> device-index: -1;
     in-out property <int> volume-index: -1;
+    // The open tab of a Volume page: 0 General, i > 0 its `tabs[i - 1]`.
+    in-out property <int> tab;
     in property <bool> single;
     callback refresh();
     callback toggled(device: int, volume: int, on: bool);
@@ -391,8 +548,8 @@ export component PropertiesWindow inherits Window {
     in-out property <bool> confirming;
 
     title: root.heading + " Properties";
-    preferred-width: 400px;
-    preferred-height: 600px;
+    preferred-width: 480px;
+    preferred-height: 560px;
     min-width: 340px;
     min-height: 300px;
     background: Theme.window;
@@ -410,8 +567,8 @@ export component PropertiesWindow inherits Window {
                 padding: 14px;
                 padding-bottom: 6px;
                 spacing: 8px;
-                if root.on-page && !root.single: Button {
-                    text: "‹ Back";
+                if root.on-page && !root.single: BackButton {
+                    y: (parent.height - self.height) / 2;
                     clicked => {
                         root.device-index = -1;
                         root.volume-index = -1;
@@ -435,24 +592,20 @@ export component PropertiesWindow inherits Window {
                     }
                 }
             }
-            sv := ScrollView {
+            if root.on-page: VolumePage {
+                vertical-stretch: 1;
+                volume: root.devices[root.device-index].volumes[root.volume-index];
+                tab <=> root.tab;
+                toggled(on) => { root.toggled(root.device-index, root.volume-index, on); }
+                forget => { root.confirming = true; }
+            }
+            if !root.on-page: sv := ScrollView {
                 vertical-stretch: 1;
                 // One layout child, so the viewport takes the content's height and scrolls.
                 VerticalLayout {
                     width: sv.visible-width;
                     alignment: start;
-                    if root.on-page: VerticalLayout {
-                        width: sv.visible-width;
-                        padding: 16px;
-                        padding-top: 6px;
-                        alignment: start;
-                        VolumePage {
-                            volume: root.devices[root.device-index].volumes[root.volume-index];
-                            toggled(on) => { root.toggled(root.device-index, root.volume-index, on); }
-                            forget => { root.confirming = true; }
-                        }
-                    }
-                    if !root.on-page: VerticalLayout {
+                    VerticalLayout {
                         width: sv.visible-width;
                         padding: 12px;
                         padding-top: 4px;
@@ -525,6 +678,7 @@ export component PropertiesWindow inherits Window {
                                 for v[vi] in d.volumes: VolumeRow {
                                     volume: v;
                                     clicked => {
+                                        root.tab = 0;
                                         root.device-index = di;
                                         root.volume-index = vi;
                                     }

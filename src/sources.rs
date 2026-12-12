@@ -10,7 +10,7 @@ use crate::format;
 use crate::locations::plain_root;
 use crate::sidebar::Scope;
 use crate::volprops;
-use crate::{DeviceCard, Kv, PropSection, VolumeCard};
+use crate::{DeviceCard, Kv, PropTab, SmartAttr, TabItem, TabRow, VolumeCard};
 
 /// The Sources behind `scope`: every Device, one Device, or the Volumes holding an Index Root.
 #[must_use]
@@ -248,7 +248,9 @@ fn volume_card(
         )
         .into();
     }
-    card.sections = ModelRc::new(VecModel::from(sections(p)));
+    let tabs = tabs(p);
+    card.tab_rows = ModelRc::new(VecModel::from(tab_rows(&tabs)));
+    card.tabs = ModelRc::new(VecModel::from(tabs));
     card.failing = failing;
     if card.summary.is_empty() {
         card.summary = format!("{} items", format::thousands(v.items)).into();
@@ -348,19 +350,73 @@ fn media(p: &crate::api::Properties) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join(", "))
 }
 
-/// Everything but the space figures shown above, as collapsible sections (closed at first).
-fn sections(p: &crate::api::Properties) -> Vec<PropSection> {
-    volprops::sections(p, &["partition.total_bytes", "partition.free_bytes"])
+/// Everything but what General shows (space figures, the display name in the name box), one
+/// tab per section.
+fn tabs(p: &crate::api::Properties) -> Vec<PropTab> {
+    let skip = [
+        "partition.total_bytes",
+        "partition.free_bytes",
+        "volume.display_name",
+    ];
+    volprops::sections(p, &skip)
         .into_iter()
-        .map(|s| PropSection {
-            title: format!("{} ({})", s.title, s.rows.len()).into(),
+        .map(|s| PropTab {
+            title: s.title.into(),
             rows: ModelRc::new(VecModel::from(
                 s.rows
                     .into_iter()
                     .map(|(k, v)| kv(&k, v))
                     .collect::<Vec<_>>(),
             )),
-            open: false,
+            attrs: ModelRc::new(VecModel::from(
+                s.attrs
+                    .into_iter()
+                    .map(|a| SmartAttr {
+                        id: a.id.to_string().into(),
+                        name: a.name.into(),
+                        value: a.value.into(),
+                        worst: a.worst.into(),
+                        threshold: a.threshold.into(),
+                        raw: a.raw.into(),
+                        failed: a.failed,
+                    })
+                    .collect::<Vec<_>>(),
+            )),
+        })
+        .collect()
+}
+
+/// Rough width of a tab at the dialog's 12px font (pixels).
+fn tab_width(title: &str) -> usize {
+    title.chars().count() * 7 + 22
+}
+
+/// Room for tabs in one row at the default dialog width (480px less the margins).
+const TAB_ROW_WIDTH: usize = 440;
+
+/// "General" and the section tabs, packed into rows like Windows' multi-row tabs.
+fn tab_rows(tabs: &[PropTab]) -> Vec<TabRow> {
+    let titles =
+        std::iter::once("General".to_owned()).chain(tabs.iter().map(|t| t.title.to_string()));
+    let mut rows: Vec<Vec<TabItem>> = vec![Vec::new()];
+    let mut used = 0;
+    for (i, title) in titles.enumerate() {
+        let w = tab_width(&title);
+        if used + w > TAB_ROW_WIDTH && rows.last().is_some_and(|r| !r.is_empty()) {
+            rows.push(Vec::new());
+            used = 0;
+        }
+        used += w;
+        if let Some(r) = rows.last_mut() {
+            r.push(TabItem {
+                title: title.into(),
+                index: i32::try_from(i).unwrap_or(i32::MAX),
+            });
+        }
+    }
+    rows.into_iter()
+        .map(|r| TabRow {
+            tabs: ModelRc::new(VecModel::from(r)),
         })
         .collect()
 }
@@ -377,11 +433,11 @@ fn when(ns: Option<i64>) -> String {
 mod tests {
     use super::*;
     use crate::locations::Root;
+    use slint::Model as _;
 
     #[test]
     fn totals_count_each_disk_once() {
         use crate::api::PropValue;
-        use slint::Model as _;
         let props: crate::api::Properties = [
             ("partition.total_bytes", PropValue::Int(1000)),
             ("partition.free_bytes", PropValue::Int(250)),
@@ -423,8 +479,27 @@ mod tests {
                 "Status=Healthy (SMART passed)"
             ]
         );
-        let titles: Vec<String> = v.sections.iter().map(|s| s.title.to_string()).collect();
-        assert_eq!(titles, ["Partition (1)", "Disk (1)", "SMART (1)"]);
+        let titles: Vec<String> = v.tabs.iter().map(|s| s.title.to_string()).collect();
+        assert_eq!(titles, ["Partition", "Disk", "SMART"]);
+        let rows: Vec<Vec<(String, i32)>> = v
+            .tab_rows
+            .iter()
+            .map(|r| {
+                r.tabs
+                    .iter()
+                    .map(|t| (t.title.to_string(), t.index))
+                    .collect()
+            })
+            .collect();
+        assert_eq!(
+            rows,
+            [[
+                ("General".to_owned(), 0),
+                ("Partition".to_owned(), 1),
+                ("Disk".to_owned(), 2),
+                ("SMART".to_owned(), 3)
+            ]]
+        );
         assert_eq!(v.used_bytes, "750 bytes");
         assert_eq!(v.title, "/a");
         assert!(!v.in_search && v.changed);
@@ -448,5 +523,29 @@ mod tests {
             name: Some("Data (G:)".into()),
         };
         assert_eq!(heading(&Scope::Root("pc".into(), g)), "Data (G:) on pc");
+    }
+
+    #[test]
+    fn many_tabs_wrap_into_rows() {
+        let tab = |t: &str| PropTab {
+            title: t.into(),
+            ..PropTab::default()
+        };
+        let tabs: Vec<PropTab> = [
+            "Partition",
+            "Disk",
+            "SMART",
+            "NVMe health",
+            "Filesystem",
+            "NTFS",
+            "Custom",
+        ]
+        .into_iter()
+        .map(tab)
+        .collect();
+        let rows = tab_rows(&tabs);
+        assert_eq!(rows.len(), 2);
+        let count: usize = rows.iter().map(|r| r.tabs.row_count()).sum();
+        assert_eq!(count, 8);
     }
 }

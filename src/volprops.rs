@@ -117,7 +117,9 @@ const GROUPS: &[(&str, &str)] = &[
     ("fs.ntfs", "NTFS"),
     ("fs.ext4", "ext4"),
     ("device", "Device"),
+    ("volume", "Volume"),
     ("x", "Custom"),
+    ("other", "Other"),
 ];
 
 /// Second-level prefixes that get a section of their own.
@@ -137,12 +139,21 @@ pub fn group_of(key: &str) -> String {
     first.to_owned()
 }
 
+/// A group's heading; unknown prefixes title-cased (`zfs.pool` → "Zfs pool").
 #[must_use]
 pub fn group_title(group: &str) -> String {
-    GROUPS
-        .iter()
-        .find(|(g, _)| *g == group)
-        .map_or_else(|| group.to_owned(), |(_, t)| (*t).to_owned())
+    if let Some((_, t)) = GROUPS.iter().find(|(g, _)| *g == group) {
+        return (*t).to_owned();
+    }
+    let words = group.replace(['.', '_'], " ");
+    let mut chars = words.chars();
+    chars
+        .next()
+        .map_or_else(String::new, |c| c.to_uppercase().chain(chars).collect())
+}
+
+fn known_group(group: &str) -> bool {
+    GROUPS.iter().any(|(g, _)| *g == group)
 }
 
 /// A SMART attribute key (`smart.005_reallocated_sector_ct.raw`) as (id, name, field).
@@ -220,34 +231,57 @@ fn with_unit(key: &str, n: &str) -> String {
     format!("{n}{unit}")
 }
 
-/// One section of rows (label, value).
+/// One SMART attribute as a table row.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Attr {
+    pub id: u32,
+    pub name: String,
+    pub value: String,
+    pub worst: String,
+    pub threshold: String,
+    pub raw: String,
+    /// `failed` is set and not "no"/"never".
+    pub failed: bool,
+}
+
+/// One section of rows (label, value), plus the SMART attribute table in the SMART section.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Section {
     pub title: String,
     pub rows: Vec<(String, String)>,
+    pub attrs: Vec<Attr>,
 }
 
-/// Every property except `skip`, in sections by prefix. SMART attributes become one row each
-/// ("5 reallocated sector ct": "raw 0 · value 100 · worst 100 · threshold 10").
+/// Every property except `skip`, in sections by prefix. SMART attributes become the SMART
+/// section's attribute table. A single key under an unknown prefix goes to "Other".
 #[must_use]
 pub fn sections(props: &Properties, skip: &[&str]) -> Vec<Section> {
     let mut groups: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
-    let mut attrs: BTreeMap<u32, (String, Vec<(String, String)>)> = BTreeMap::new();
+    let mut attrs: BTreeMap<u32, Attr> = BTreeMap::new();
     for (key, v) in props {
         if skip.contains(&key.as_str()) {
             continue;
         }
         if let Some((id, name, field)) = smart_attribute(key) {
-            let field = if field == "normalized" {
-                "value".into()
-            } else {
-                field
-            };
-            attrs
-                .entry(id)
-                .or_insert_with(|| (name, Vec::new()))
-                .1
-                .push((field, format_value(key, v)));
+            let a = attrs.entry(id).or_insert_with(|| Attr {
+                id,
+                name,
+                ..Attr::default()
+            });
+            let text = format_value(key, v);
+            match field.as_str() {
+                "normalized" | "value" => a.value = text,
+                "worst" => a.worst = text,
+                "threshold" => a.threshold = text,
+                "raw" => a.raw = text,
+                "failed" => a.failed = !matches!(text.as_str(), "" | "no" | "never" | "-"),
+                _ => {
+                    groups
+                        .entry("smart".into())
+                        .or_default()
+                        .push((label(key), text));
+                }
+            }
             continue;
         }
         groups
@@ -255,30 +289,39 @@ pub fn sections(props: &Properties, skip: &[&str]) -> Vec<Section> {
             .or_default()
             .push((label(key), format_value(key, v)));
     }
-    let smart_rows = attrs.into_iter().map(|(id, (name, fields))| {
-        let order = ["raw", "value", "worst", "threshold", "failed"];
-        let mut fields = fields;
-        fields.sort_by_key(|(f, _)| order.iter().position(|o| o == f).unwrap_or(order.len()));
-        let text = fields
-            .iter()
-            .map(|(f, v)| format!("{f} {v}"))
-            .collect::<Vec<_>>()
-            .join("  ·  ");
-        (format!("{id} {name}"), text)
-    });
-    groups.entry("smart".into()).or_default().extend(smart_rows);
-    // Sections in a fixed, natural order; unknown prefixes after them, alphabetically.
-    let rank = |g: &str| {
-        GROUPS
-            .iter()
-            .position(|(k, _)| *k == g)
-            .unwrap_or(GROUPS.len())
+    // Lone keys under unknown prefixes share one "Other" section.
+    let lone: Vec<String> = groups
+        .iter()
+        .filter(|(g, r)| r.len() == 1 && !known_group(g))
+        .map(|(g, _)| g.clone())
+        .collect();
+    for g in lone {
+        if let Some(rows) = groups.remove(&g) {
+            groups.entry("other".into()).or_default().extend(rows);
+        }
+    }
+    let mut attrs: Vec<Attr> = attrs.into_values().collect();
+    if !attrs.is_empty() {
+        groups.entry("smart".into()).or_default();
+    }
+    // Sections in a fixed, natural order; unknown prefixes before "Other", alphabetically.
+    let rank = |g: &str| match GROUPS.iter().position(|(k, _)| *k == g) {
+        Some(i) if g == "other" => i + 1,
+        Some(i) => i,
+        None => GROUPS.len() - 1,
     };
-    let mut out: Vec<(String, Vec<(String, String)>)> =
-        groups.into_iter().filter(|(_, r)| !r.is_empty()).collect();
+    let mut out: Vec<(String, Vec<(String, String)>)> = groups
+        .into_iter()
+        .filter(|(g, r)| !r.is_empty() || (g == "smart" && !attrs.is_empty()))
+        .collect();
     out.sort_by(|a, b| rank(&a.0).cmp(&rank(&b.0)).then_with(|| a.0.cmp(&b.0)));
     out.into_iter()
         .map(|(g, rows)| Section {
+            attrs: if g == "smart" {
+                std::mem::take(&mut attrs)
+            } else {
+                Vec::new()
+            },
             title: group_title(&g),
             rows,
         })
@@ -375,16 +418,32 @@ mod tests {
         let s = sections(&p, &["partition.total_bytes"]);
         let titles: Vec<&str> = s.iter().map(|g| g.title.as_str()).collect();
         assert_eq!(titles, ["Disk", "SMART", "Custom"]);
+        assert_eq!(s[1].rows, [("SMART passed".to_owned(), "yes".to_owned())]);
         assert_eq!(
-            s[1].rows,
-            [
-                ("SMART passed".to_owned(), "yes".to_owned()),
-                (
-                    "5 reallocated sector ct".to_owned(),
-                    "raw 0  ·  value 100".to_owned()
-                ),
-            ]
+            s[1].attrs,
+            [Attr {
+                id: 5,
+                name: "reallocated sector ct".into(),
+                value: "100".into(),
+                raw: "0".into(),
+                ..Attr::default()
+            }]
         );
         assert_eq!(s[2].rows[0].0, "x.example.thing");
+    }
+
+    #[test]
+    fn lone_unknown_keys_go_to_other() {
+        let p = props(&[
+            ("zfs_pool.name", PropValue::Text("tank".into())),
+            ("zfs_pool.health", PropValue::Text("ONLINE".into())),
+            ("foo.bar", PropValue::Int(1)),
+            ("volume.display_name", PropValue::Text("Data".into())),
+        ]);
+        let s = sections(&p, &[]);
+        let titles: Vec<&str> = s.iter().map(|g| g.title.as_str()).collect();
+        assert_eq!(titles, ["Volume", "Zfs pool", "Other"]);
+        assert_eq!(s[2].rows, [("foo.bar".to_owned(), "1".to_owned())]);
+        assert_eq!(group_title("fs.ntfs"), "NTFS");
     }
 }

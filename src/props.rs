@@ -20,6 +20,7 @@ impl App {
         w.set_heading(crate::sources::heading(&self.scope).into());
         w.set_devices(ModelRc::default());
         w.set_device_index(-1);
+        w.set_tab(0);
         w.set_volume_index(-1);
         w.set_single(false);
         w.set_dirty(false);

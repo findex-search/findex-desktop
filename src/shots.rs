@@ -146,8 +146,8 @@ pub fn run(dir: &Path) -> anyhow::Result<()> {
             });
             snap(
                 &props,
-                400,
-                600,
+                480,
+                560,
                 &dir.join(format!("props-{level}-{tag}.png")),
             )?;
         }
@@ -168,43 +168,29 @@ pub fn run(dir: &Path) -> anyhow::Result<()> {
         });
         snap(
             &props,
-            400,
-            980,
+            480,
+            560,
             &dir.join(format!("props-volume-{tag}.png")),
         )?;
-        // The same page with every Volume Property section open.
-        with_app(|a| {
-            use slint::Model as _;
-            let devices = a.props_ui.get_devices();
-            if let Some(d) = devices.row_data(0)
-                && let Some(mut v) = d.volumes.row_data(1)
-            {
-                let open: Vec<crate::PropSection> = v
-                    .sections
-                    .iter()
-                    .map(|mut s| {
-                        s.open = true;
-                        s
-                    })
-                    .collect();
-                v.sections = slint::ModelRc::new(slint::VecModel::from(open));
-                d.volumes.set_row_data(1, v);
-            }
-        });
-        snap(
-            &props,
-            400,
-            1560,
-            &dir.join(format!("props-sections-{tag}.png")),
-        )?;
+        // Each property tab of the same Volume (indexes as in its tab bar).
+        for (tab, name) in [(1, "partition"), (2, "disk"), (3, "smart"), (4, "nvme")] {
+            with_app(move |a| a.props_ui.set_tab(tab));
+            snap(
+                &props,
+                480,
+                560,
+                &dir.join(format!("props-volume-{name}-{tag}.png")),
+            )?;
+        }
+        with_app(|a| a.props_ui.set_tab(0));
         with_app(|a| {
             a.props_ui.set_device_index(-1);
             a.props_ui.set_volume_index(-1);
         });
         snap(
             &props,
-            400,
-            600,
+            480,
+            560,
             &dir.join(format!("props-pending-{tag}.png")),
         )?;
         with_app(|a| {
@@ -434,6 +420,40 @@ fn disk(total: i64, free: i64, model: &str, passed: bool) -> Properties {
         ("smart.passed", PropValue::Flag(passed)),
         ("smart.power_on_hours", PropValue::Int(12_034)),
         ("smart.power_cycle_count", PropValue::Int(812)),
+        (
+            "smart.005_reallocated_sector_ct.normalized",
+            PropValue::Int(100),
+        ),
+        ("smart.005_reallocated_sector_ct.worst", PropValue::Int(100)),
+        (
+            "smart.005_reallocated_sector_ct.threshold",
+            PropValue::Int(10),
+        ),
+        ("smart.005_reallocated_sector_ct.raw", PropValue::Int(0)),
+        ("smart.009_power_on_hours.normalized", PropValue::Int(97)),
+        ("smart.009_power_on_hours.worst", PropValue::Int(97)),
+        ("smart.009_power_on_hours.threshold", PropValue::Int(0)),
+        ("smart.009_power_on_hours.raw", PropValue::Int(12_034)),
+        (
+            "smart.194_temperature_celsius.normalized",
+            PropValue::Int(59),
+        ),
+        ("smart.194_temperature_celsius.worst", PropValue::Int(45)),
+        ("smart.194_temperature_celsius.threshold", PropValue::Int(0)),
+        ("smart.194_temperature_celsius.raw", PropValue::Int(41)),
+        (
+            "smart.197_current_pending_sector.normalized",
+            PropValue::Int(100),
+        ),
+        (
+            "smart.197_current_pending_sector.worst",
+            PropValue::Int(100),
+        ),
+        (
+            "smart.197_current_pending_sector.threshold",
+            PropValue::Int(0),
+        ),
+        ("smart.197_current_pending_sector.raw", PropValue::Int(0)),
         ("nvme.percentage_used_pct", PropValue::Int(3)),
         ("nvme.available_spare_pct", PropValue::Int(100)),
         ("nvme.media_errors_count", PropValue::Int(0)),
