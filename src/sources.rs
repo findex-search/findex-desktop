@@ -1,15 +1,16 @@
-//! A Location's Properties: the Devices and Volumes behind it with state, capacity, disk and
-//! SMART, formatted for the cards in `ui/properties.slint`.
+//! A Location's Properties: the Devices and Volumes behind it with state, capacity and their
+//! Volume Properties, formatted for the cards in `ui/properties.slint`.
 
 use std::collections::{BTreeMap, HashSet};
 
 use slint::{ModelRc, VecModel};
 
-use crate::api::{Disk, SourceDevice, SourceVolume, Sources};
+use crate::api::{SourceDevice, SourceVolume, Sources};
 use crate::format;
 use crate::locations::plain_root;
 use crate::sidebar::Scope;
-use crate::{DeviceCard, Kv, VolumeCard};
+use crate::volprops;
+use crate::{DeviceCard, Kv, PropSection, VolumeCard};
 
 /// The Sources behind `scope`: every Device, one Device, or the Volumes holding an Index Root.
 #[must_use]
@@ -127,9 +128,9 @@ fn kind(v: &SourceVolume) -> &'static str {
         "Network"
     } else if mount.starts_with("/storage/") || mount.starts_with("/sdcard") {
         "Phone storage"
-    } else if v.disk.as_ref().is_some_and(|d| d.removable) {
+    } else if volprops::flag(&v.properties, "disk.removable") == Some(true) {
         "Removable"
-    } else if v.disk.is_some() {
+    } else if !v.properties.is_empty() {
         "Fixed disk"
     } else {
         "Folder"
@@ -152,11 +153,8 @@ fn volume_card(
         v.index_roots.join(", ")
     };
     let roots = roots.replace(r"\\?\", "");
-    let label = v
-        .disk
-        .as_ref()
-        .and_then(|k| k.label.clone())
-        .filter(|l| !l.is_empty());
+    let p = &v.properties;
+    let label = volprops::text(p, "partition.label").filter(|l| !l.is_empty());
     // The indexed folder names the Volume; the Mount Point is often a shared parent (`/mnt`,
     // `/storage`) that tells Volumes apart badly.
     let place = if v.index_roots.is_empty() {
@@ -172,12 +170,36 @@ fn volume_card(
         Some(l) => format!("{l} ({place})"),
         None => place,
     };
-    let mut general = vec![
-        kv("Type", kind(v)),
-        kv(
-            "File system",
-            v.filesystem.clone().unwrap_or_else(|| "–".into()),
-        ),
+    let mut general = vec![kv("Type", kind(v))];
+    if let Some(m) = media(p) {
+        general.push(kv("Media", m));
+    }
+    let fs = v.filesystem.clone().unwrap_or_else(|| "–".into());
+    general.push(kv(
+        "File system",
+        match volprops::text(p, "fs.version") {
+            Some(ver) => format!("{fs} ({ver})"),
+            None => fs,
+        },
+    ));
+    let failing = volprops::flag(p, "smart.passed") == Some(false);
+    if let Some(passed) = volprops::flag(p, "smart.passed") {
+        general.push(kv(
+            "Status",
+            if passed {
+                "Healthy (SMART passed)"
+            } else {
+                "Failing (SMART)"
+            },
+        ));
+    }
+    if let Some(t) = volprops::num(p, "disk.temperature_c") {
+        general.push(kv(
+            "Temperature",
+            volprops::format_value("disk.temperature_c", &crate::api::PropValue::Float(t)),
+        ));
+    }
+    general.extend([
         kv("Device", format!("{}  ·  {state}", d.name)),
         kv("Index roots", roots.as_str()),
         kv(
@@ -191,7 +213,7 @@ fn volume_card(
         ),
         kv("Last seen", when(d.last_seen_ns)),
         kv("Last synced", when(v.last_synced_ns.or(d.last_synced_ns))),
-    ];
+    ]);
     if v.hidden && pending.is_none() {
         general.push(kv("Search", "Hidden from search"));
     }
@@ -203,29 +225,29 @@ fn volume_card(
         changed: pending.is_some(),
         ..VolumeCard::default()
     };
-    if let Some(disk) = &v.disk {
-        if let (Some(total), Some(free)) = (disk.total_bytes, disk.free_bytes)
-            && total > 0
-        {
-            let free = free.min(total);
-            card.has_space = true;
-            card.used = used_fraction(total, free);
-            card.used_bytes = bytes(total - free).into();
-            card.used_size = format::size_u64(total - free).into();
-            card.free_bytes = bytes(free).into();
-            card.free_size = format::size_u64(free).into();
-            card.capacity_bytes = bytes(total).into();
-            card.capacity_size = format::size_u64(total).into();
-            card.summary = format!(
-                "{} free of {}",
-                format::size_u64(free),
-                format::size_u64(total)
-            )
-            .into();
-        }
-        card.hardware = ModelRc::new(VecModel::from(hardware(disk)));
-        card.failing = disk.health.as_deref() == Some("failing");
+    if let (Some(total), Some(free)) = (
+        volprops::uint(p, "partition.total_bytes"),
+        volprops::uint(p, "partition.free_bytes"),
+    ) && total > 0
+    {
+        let free = free.min(total);
+        card.has_space = true;
+        card.used = used_fraction(total, free);
+        card.used_bytes = bytes(total - free).into();
+        card.used_size = format::size_u64(total - free).into();
+        card.free_bytes = bytes(free).into();
+        card.free_size = format::size_u64(free).into();
+        card.capacity_bytes = bytes(total).into();
+        card.capacity_size = format::size_u64(total).into();
+        card.summary = format!(
+            "{} free of {}",
+            format::size_u64(free),
+            format::size_u64(total)
+        )
+        .into();
     }
+    card.sections = ModelRc::new(VecModel::from(sections(p)));
+    card.failing = failing;
     if card.summary.is_empty() {
         card.summary = format!("{} items", format::thousands(v.items)).into();
     }
@@ -267,11 +289,15 @@ fn device_totals(d: &SourceDevice) -> Option<(u64, u64)> {
     let mut seen = HashSet::new();
     let (mut total, mut free) = (0u64, 0u64);
     for v in &d.volumes {
-        let Some(disk) = &v.disk else { continue };
-        let (Some(t), Some(f)) = (disk.total_bytes, disk.free_bytes) else {
+        let p = &v.properties;
+        let (Some(t), Some(f)) = (
+            volprops::uint(p, "partition.total_bytes"),
+            volprops::uint(p, "partition.free_bytes"),
+        ) else {
             continue;
         };
-        let key = disk.device.clone().unwrap_or_else(|| v.mount_point.clone());
+        let key = volprops::text(p, "partition.device")
+            .map_or_else(|| v.mount_point.clone(), str::to_owned);
         if t > 0 && seen.insert(key) {
             total += t;
             free += f.min(t);
@@ -289,43 +315,52 @@ fn used_fraction(total: u64, free: u64) -> f32 {
     (total.saturating_sub(free) as f64 / total.max(1) as f64) as f32
 }
 
-/// The disk and SMART fields that have values.
-fn hardware(d: &Disk) -> Vec<Kv> {
-    let connection = d.bus.as_ref().map(|b| match (&d.port, d.usb_speed_mbps) {
-        (_, Some(s)) if b == "usb" => format!("USB {}", bitrate(u64::from(s) * 1_000_000)),
-        (Some(p), _) => format!("{} ({p})", b.to_uppercase()),
-        _ => b.to_uppercase(),
+/// "Solid state (SSD), `NVMe`" from `disk.rotational`, `disk.bus` and USB speed or port.
+fn media(p: &crate::api::Properties) -> Option<String> {
+    let kind = volprops::flag(p, "disk.rotational").map(|r| {
+        if r {
+            "Hard disk (HDD)"
+        } else {
+            "Solid state (SSD)"
+        }
     });
-    [
-        ("Model", d.model.clone()),
-        ("Connection", connection),
-        (
-            "Media",
-            d.rotational
-                .map(|r| if r { "HDD" } else { "SSD" }.to_owned()),
-        ),
-        ("Serial number", d.serial.clone()),
-        ("Firmware", d.firmware.clone()),
-        (
-            "Health",
-            d.health.as_ref().map(|h| {
-                if h == "ok" {
-                    "OK".to_owned()
-                } else {
-                    h.clone()
-                }
-            }),
-        ),
-        ("Temperature", d.temperature_c.map(|t| format!("{t} °C"))),
-        ("Power-on hours", d.power_on_hours.map(format::thousands)),
-        ("Power cycles", d.power_cycles.map(format::thousands)),
-        ("Wear", d.wear_percent.map(|w| format!("{w} %"))),
-        ("Bad sectors", d.bad_sectors.map(format::thousands)),
-        ("Disk", d.device.clone()),
-    ]
-    .into_iter()
-    .filter_map(|(k, v)| v.map(|v| kv(k, v)))
-    .collect()
+    let bus = volprops::text(p, "disk.bus").map(|b| {
+        match (
+            volprops::num(p, "disk.usb_speed_mbps"),
+            volprops::text(p, "disk.port"),
+        ) {
+            #[allow(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "display only"
+            )]
+            (Some(mbps), _) if b == "usb" => format!("USB {}", bitrate((mbps * 1e6) as u64)),
+            (_, Some(port)) => format!("{} ({port})", b.to_uppercase()),
+            _ => b.to_uppercase(),
+        }
+    });
+    let parts: Vec<String> = [kind.map(str::to_owned), bus]
+        .into_iter()
+        .flatten()
+        .collect();
+    (!parts.is_empty()).then(|| parts.join(", "))
+}
+
+/// Everything but the space figures shown above, as collapsible sections (closed at first).
+fn sections(p: &crate::api::Properties) -> Vec<PropSection> {
+    volprops::sections(p, &["partition.total_bytes", "partition.free_bytes"])
+        .into_iter()
+        .map(|s| PropSection {
+            title: format!("{} ({})", s.title, s.rows.len()).into(),
+            rows: ModelRc::new(VecModel::from(
+                s.rows
+                    .into_iter()
+                    .map(|(k, v)| kv(&k, v))
+                    .collect::<Vec<_>>(),
+            )),
+            open: false,
+        })
+        .collect()
 }
 
 fn when(ns: Option<i64>) -> String {
@@ -342,17 +377,21 @@ mod tests {
 
     #[test]
     fn totals_count_each_disk_once() {
-        let disk = Disk {
-            total_bytes: Some(1000),
-            free_bytes: Some(250),
-            device: Some("sda".into()),
-            health: Some("ok".into()),
-            rotational: Some(false),
-            ..Disk::default()
-        };
+        use crate::api::PropValue;
+        use slint::Model as _;
+        let props: crate::api::Properties = [
+            ("partition.total_bytes", PropValue::Int(1000)),
+            ("partition.free_bytes", PropValue::Int(250)),
+            ("partition.device", PropValue::Text("sda".into())),
+            ("smart.passed", PropValue::Flag(true)),
+            ("disk.rotational", PropValue::Flag(false)),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_owned(), v))
+        .collect();
         let vol = |m: &str| SourceVolume {
             mount_point: m.into(),
-            disk: Some(disk.clone()),
+            properties: props.clone(),
             ..SourceVolume::default()
         };
         let d = SourceDevice {
@@ -365,12 +404,24 @@ mod tests {
         let card = device_card(&d, 0, &BTreeMap::new());
         assert_eq!(card.state, "Online");
         assert!((card.used - 0.75).abs() < 1e-6);
-        let hw: Vec<String> = hardware(&disk)
+        let v = volume_card(&d, "Online", &d.volumes[0], Some(false));
+        let general: Vec<String> = v
+            .general
             .iter()
+            .take(4)
             .map(|k| format!("{}={}", k.key, k.value))
             .collect();
-        assert_eq!(hw, ["Media=SSD", "Health=OK", "Disk=sda"]);
-        let v = volume_card(&d, "Online", &d.volumes[0], Some(false));
+        assert_eq!(
+            general,
+            [
+                "Type=Fixed disk",
+                "Media=Solid state (SSD)",
+                "File system=–",
+                "Status=Healthy (SMART passed)"
+            ]
+        );
+        let titles: Vec<String> = v.sections.iter().map(|s| s.title.to_string()).collect();
+        assert_eq!(titles, ["Partition (1)", "Disk (1)", "SMART (1)"]);
         assert_eq!(v.used_bytes, "750 bytes");
         assert_eq!(v.title, "/a");
         assert!(!v.in_search && v.changed);

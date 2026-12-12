@@ -11,7 +11,7 @@ use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferTyp
 use slint::platform::{Platform, PointerEventButton, WindowAdapter, WindowEvent};
 use slint::{LogicalPosition, PhysicalSize, Rgb8Pixel};
 
-use crate::api::{Counts, Disk, Hit, Page, SourceDevice, SourceVolume, Sources};
+use crate::api::{Counts, Hit, Page, PropValue, Properties, SourceDevice, SourceVolume, Sources};
 use crate::app::{App, Msg, with_app};
 use crate::config::Config;
 use crate::prefs::{Bookmark, UserFilter};
@@ -171,6 +171,31 @@ pub fn run(dir: &Path) -> anyhow::Result<()> {
             400,
             980,
             &dir.join(format!("props-volume-{tag}.png")),
+        )?;
+        // The same page with every Volume Property section open.
+        with_app(|a| {
+            use slint::Model as _;
+            let devices = a.props_ui.get_devices();
+            if let Some(d) = devices.row_data(0)
+                && let Some(mut v) = d.volumes.row_data(1)
+            {
+                let open: Vec<crate::PropSection> = v
+                    .sections
+                    .iter()
+                    .map(|mut s| {
+                        s.open = true;
+                        s
+                    })
+                    .collect();
+                v.sections = slint::ModelRc::new(slint::VecModel::from(open));
+                d.volumes.set_row_data(1, v);
+            }
+        });
+        snap(
+            &props,
+            400,
+            1560,
+            &dir.join(format!("props-sections-{tag}.png")),
         )?;
         with_app(|a| {
             a.props_ui.set_device_index(-1);
@@ -380,39 +405,65 @@ fn filters() -> Vec<UserFilter> {
     }]
 }
 
-fn disk(total: u64, free: u64, model: &str, health: &str) -> Disk {
-    Disk {
-        label: Some("Data".into()),
-        total_bytes: Some(total),
-        free_bytes: Some(free),
-        model: Some(model.into()),
-        serial: Some("S0000000000X".into()),
-        firmware: Some("1.0".into()),
-        bus: Some("nvme".into()),
-        rotational: Some(false),
-        health: Some(health.into()),
-        temperature_c: Some(41),
-        power_on_hours: Some(12_034),
-        power_cycles: Some(812),
-        wear_percent: Some(3),
-        device: Some(model.into()),
-        ..Disk::default()
-    }
+/// Sample Volume Properties of an `NVMe` drive (made-up values, no real hardware).
+fn disk(total: i64, free: i64, model: &str, passed: bool) -> Properties {
+    let text = |s: &str| PropValue::Text(s.into());
+    let props: Properties = [
+        ("partition.label", text("Data")),
+        ("partition.total_bytes", PropValue::Int(total)),
+        ("partition.free_bytes", PropValue::Int(free)),
+        ("partition.style", text("gpt")),
+        ("partition.number", PropValue::Int(3)),
+        ("partition.offset_bytes", PropValue::Int(290_455_552)),
+        (
+            "partition.type_guid",
+            text("ebd0a0a2-b9e5-4433-87c0-68b6b72699c7"),
+        ),
+        ("fs.cluster_bytes", PropValue::Int(4096)),
+        ("fs.serial", PropValue::Int(0x1234_abcd)),
+        ("fs.ntfs.version_major", PropValue::Int(3)),
+        ("fs.ntfs.version_minor", PropValue::Int(1)),
+        ("fs.ntfs.mft_bytes", PropValue::Int(1_610_612_736)),
+        ("disk.model", text(model)),
+        ("disk.serial", text("S0000000000X")),
+        ("disk.firmware", text("1.0")),
+        ("disk.bus", text("nvme")),
+        ("disk.rotational", PropValue::Flag(false)),
+        ("disk.trim", PropValue::Flag(true)),
+        ("disk.temperature_c", PropValue::Float(40.9)),
+        ("smart.passed", PropValue::Flag(passed)),
+        ("smart.power_on_hours", PropValue::Int(12_034)),
+        ("smart.power_cycle_count", PropValue::Int(812)),
+        ("nvme.percentage_used_pct", PropValue::Int(3)),
+        ("nvme.available_spare_pct", PropValue::Int(100)),
+        ("nvme.media_errors_count", PropValue::Int(0)),
+        (
+            "nvme.data_written_bytes",
+            PropValue::Int(48_230_000_000_000),
+        ),
+        ("nvme.unsafe_shutdowns_count", PropValue::Int(41)),
+        ("x.example.health_note", text("checked")),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_owned(), v))
+    .collect();
+    props
 }
 
 fn sources_fixture() -> Sources {
-    let vol = |id: i64, mount: &str, roots: &[&str], d: Option<Disk>, hidden: bool| SourceVolume {
-        volume_id: id,
-        mount_point: mount.into(),
-        index_roots: roots.iter().map(|r| (*r).to_owned()).collect(),
-        filesystem: Some("NTFS".into()),
-        items: 1_234_567,
-        folders: 80_000,
-        size: 512_000_000_000,
-        hidden,
-        disk: d,
-        last_synced_ns: None,
-    };
+    let vol =
+        |id: i64, mount: &str, roots: &[&str], d: Option<Properties>, hidden: bool| SourceVolume {
+            volume_id: id,
+            mount_point: mount.into(),
+            index_roots: roots.iter().map(|r| (*r).to_owned()).collect(),
+            filesystem: Some("NTFS".into()),
+            items: 1_234_567,
+            folders: 80_000,
+            size: 512_000_000_000,
+            hidden,
+            properties: d.unwrap_or_default(),
+            last_synced_ns: None,
+        };
     let now = Some(1_765_400_000_000_000_000);
     Sources {
         admin: true,
@@ -434,7 +485,7 @@ fn sources_fixture() -> Sources {
                             1_000_000_000_000,
                             310_000_000_000,
                             "Example NVMe 1TB",
-                            "ok",
+                            true,
                         )),
                         false,
                     ),
@@ -446,7 +497,7 @@ fn sources_fixture() -> Sources {
                             2_000_000_000_000,
                             90_000_000_000,
                             "Example SSD 2TB",
-                            "failing",
+                            false,
                         )),
                         false,
                     ),

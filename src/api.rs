@@ -231,29 +231,23 @@ impl Api {
     }
 }
 
-/// A Volume's disk, as `GET /api/v1/sources` reports it (fields the Agent can't see are null).
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(default)]
-pub struct Disk {
-    pub label: Option<String>,
-    pub total_bytes: Option<u64>,
-    pub free_bytes: Option<u64>,
-    pub model: Option<String>,
-    pub serial: Option<String>,
-    pub firmware: Option<String>,
-    pub bus: Option<String>,
-    pub usb_speed_mbps: Option<u32>,
-    pub port: Option<String>,
-    pub removable: bool,
-    pub rotational: Option<bool>,
-    pub health: Option<String>,
-    pub temperature_c: Option<i32>,
-    pub power_on_hours: Option<u64>,
-    pub power_cycles: Option<u64>,
-    pub wear_percent: Option<u32>,
-    pub bad_sectors: Option<u64>,
-    pub device: Option<String>,
+/// One Volume Property value as `GET /api/v1/sources` reports it: `{"type": "int", "value": 5}`.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(tag = "type", content = "value", rename_all = "lowercase")]
+pub enum PropValue {
+    Int(i64),
+    Float(f64),
+    Text(String),
+    Flag(bool),
+    /// Unix ns.
+    Time(i64),
+    /// A type this version doesn't know; shown as such rather than failing the whole list.
+    #[serde(other)]
+    Unknown,
 }
+
+/// Volume Properties by key, in key order.
+pub type Properties = std::collections::BTreeMap<String, PropValue>;
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
@@ -266,7 +260,7 @@ pub struct SourceVolume {
     pub folders: u64,
     pub size: u64,
     pub hidden: bool,
-    pub disk: Option<Disk>,
+    pub properties: Properties,
     pub last_synced_ns: Option<i64>,
 }
 

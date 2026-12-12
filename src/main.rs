@@ -38,6 +38,7 @@ mod shots;
 mod sidebar;
 mod sources;
 mod thumbs;
+mod volprops;
 mod wiring;
 mod worker;
 
