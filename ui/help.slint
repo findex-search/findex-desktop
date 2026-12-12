@@ -11,6 +11,7 @@ export struct HelpRow {
 }
 
 export component HelpWindow inherits Window {
+    icon: @image-url("../assets/icon/findex.png");
     in property <[HelpRow]> rows;
     in property <string> version;
     callback close-requested();

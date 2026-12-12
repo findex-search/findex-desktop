@@ -20,6 +20,7 @@ component Hint inherits Text {
 }
 
 export component PathFormatsWindow inherits Window {
+    icon: @image-url("../assets/icon/findex.png");
     in property <[FormatItem]> formats;
     in property <int> current: -1;
     in-out property <string> name;

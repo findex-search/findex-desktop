@@ -299,6 +299,7 @@ component VolumeRow inherits Rectangle {
 }
 
 export component PropertiesWindow inherits Window {
+    icon: @image-url("../assets/icon/findex.png");
     // What the dialog is about ("All locations", a Device, an Index Root).
     in property <string> heading;
     in property <[DeviceCard]> devices;
