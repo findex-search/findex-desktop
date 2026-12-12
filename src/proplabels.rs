@@ -26,7 +26,7 @@ static TABLE: LazyLock<Table> = LazyLock::new(|| {
 
 /// Unit suffixes, stripped from generic labels (the value carries the unit).
 const UNIT_SUFFIXES: &[&str] = &[
-    "_bytes", "_c", "_pct", "_hours", "_minutes", "_count", "_at", "_mbps", "_rpm",
+    "_bytes", "_c", "_pct", "_hours", "_minutes", "_count", "_at", "_mbps", "_rpm", "_w",
 ];
 
 /// Words as shown: acronyms in their usual case, others lowercase.

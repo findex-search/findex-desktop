@@ -123,7 +123,37 @@
     "fs.ext4.lifetime_written_bytes": "Written (lifetime)",
     "fs.ext4.errors_count": "Errors",
     "fs.ext4.first_error_at": "First error",
-    "fs.ext4.last_error_at": "Last error"
+    "fs.ext4.last_error_at": "Last error",
+    "partition.type_name": "Partition type",
+    "partition.efi.bootloaders": "Boot loaders",
+    "disk.partition_table_guid": "Disk GUID",
+    "disk.mbr_boot_code": "MBR boot code",
+    "disk.pci_vendor_id": "PCI vendor ID",
+    "disk.ieee_oui": "IEEE OUI",
+    "smart.self_test.last_result": "Last self-test",
+    "smart.self_test.last_power_on_hours": "Last self-test at power-on hours",
+    "smart.self_test.in_progress": "Self-test running",
+    "nvme.version": "NVMe version",
+    "nvme.namespaces_count": "Namespaces",
+    "nvme.lba_bytes": "Formatted LBA size",
+    "nvme.eui64": "IEEE EUI-64",
+    "nvme.firmware_slots_count": "Firmware slots",
+    "nvme.max_transfer_bytes": "Max data transfer size",
+    "nvme.max_power_w": "Max power",
+    "nvme.warning_temperature_threshold_c": "Warning temperature threshold",
+    "nvme.critical_temperature_threshold_c": "Critical temperature threshold",
+    "fs.created_at": "Created",
+    "fs.ext4.state": "State",
+    "fs.ext4.last_mounted_on": "Last mounted on",
+    "fs.ext4.last_mount_at": "Last mounted",
+    "fs.ext4.last_write_at": "Last written",
+    "fs.ext4.last_checked_at": "Last checked",
+    "fs.ext4.mount_count": "Mount count",
+    "fs.ext4.max_mount_count": "Max mount count",
+    "fs.ext4.features": "Features",
+    "fs.ext4.inode_bytes": "Inode size",
+    "fs.ext4.reserved_blocks_count": "Reserved blocks",
+    "fs.btrfs.features": "Features"
   },
   "btrfs_device": {
     "write_errors_count": "write errors",
@@ -134,7 +164,9 @@
     "size_bytes": "size",
     "name": "name",
     "read_only": "read-only",
-    "missing": "missing"
+    "missing": "missing",
+    "uuid": "UUID",
+    "used_bytes": "used"
   },
   "smart_names": {
     "raw_read_error_rate": "Raw Read Error Rate",
@@ -211,7 +243,8 @@
     "cid": "CID", "oem": "OEM", "wwn": "WWN", "ssd": "SSD", "hdd": "HDD", "ecc": "ECC",
     "crc": "CRC", "lba": "LBA", "lbas": "LBAs", "gib": "GiB", "nand": "NAND", "udma": "UDMA",
     "trim": "TRIM", "smart": "SMART", "eol": "EOL", "ntfs": "NTFS", "fat32": "FAT32",
-    "exfat": "exFAT", "btrfs": "btrfs", "ext4": "ext4", "zfs": "ZFS", "raid": "RAID"
+    "exfat": "exFAT", "btrfs": "btrfs", "ext4": "ext4", "zfs": "ZFS", "raid": "RAID",
+    "pci": "PCI", "oui": "OUI", "efi": "EFI"
   },
   "enum_keys": [
     "partition.bitlocker.protection",
@@ -219,11 +252,14 @@
     "partition.bitlocker.method",
     "partition.bitlocker.volume_type",
     "partition.style",
-    "disk.bus"
+    "disk.bus",
+    "fs.ext4.state"
   ],
   "free_text": [
     "label", "name", "display_name", "serial", "model", "vendor", "family", "firmware",
     "device", "port", "uuid", "guid", "type_guid", "wwn", "cid", "subvolume", "options",
-    "mount_options", "hardware_revision", "manufactured", "version", "letter", "form_factor"
+    "mount_options", "hardware_revision", "manufactured", "version", "letter", "form_factor",
+    "features", "bootloaders", "last_result", "last_mounted_on", "eui64", "type_name",
+    "partition_table_guid"
   ]
 }

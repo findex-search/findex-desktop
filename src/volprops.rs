@@ -131,6 +131,7 @@ fn with_unit(key: &str, n: &str) -> String {
         ("_pct", " %"),
         ("_mbps", " Mbit/s"),
         ("_rpm", " rpm"),
+        ("_w", " W"),
     ]
     .iter()
     .find(|(s, _)| key.ends_with(s))
@@ -316,6 +317,10 @@ mod tests {
         assert_eq!(
             format_value("smart.temperature_c", &PropValue::Float(40.9)),
             "40.9 °C"
+        );
+        assert_eq!(
+            format_value("nvme.max_power_w", &PropValue::Float(8.5)),
+            "8.5 W"
         );
         assert_eq!(
             format_value("partition.free_bytes", &PropValue::Int(2048)),
