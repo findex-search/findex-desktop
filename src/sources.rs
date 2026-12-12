@@ -31,7 +31,7 @@ pub fn filter(s: &Sources, scope: &Scope) -> Sources {
                 volumes: d
                     .volumes
                     .iter()
-                    .filter(|v| holds(v, root))
+                    .filter(|v| holds(v, &root.path))
                     .cloned()
                     .collect(),
                 ..d.clone()
@@ -59,7 +59,7 @@ pub fn heading(scope: &Scope) -> String {
     match scope {
         Scope::All => "All locations".into(),
         Scope::Device(d) => d.clone(),
-        Scope::Root(d, r) => format!("{r} on {d}"),
+        Scope::Root(d, r) => format!("{} on {d}", r.label()),
     }
 }
 
@@ -166,9 +166,11 @@ fn volume_card(
             .collect::<Vec<_>>()
             .join(", ")
     };
-    let title = match label {
-        Some(l) => format!("{l} ({place})"),
-        None => place,
+    let shown = volprops::text(p, "volume.display_name").filter(|n| !n.trim().is_empty());
+    let title = match (shown, label) {
+        (Some(n), _) => n.trim().to_owned(),
+        (None, Some(l)) => format!("{l} ({place})"),
+        (None, None) => place,
     };
     let mut general = vec![kv("Type", kind(v))];
     if let Some(m) = media(p) {
@@ -374,6 +376,7 @@ fn when(ns: Option<i64>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::locations::Root;
 
     #[test]
     fn totals_count_each_disk_once() {
@@ -431,13 +434,19 @@ mod tests {
             admin: false,
             devices: vec![d.clone()],
         };
-        let one = filter(&all, &Scope::Root("nas".into(), "/b".into()));
+        let b = Root {
+            path: "/b".into(),
+            name: None,
+        };
+        let one = filter(&all, &Scope::Root("nas".into(), b.clone()));
         assert_eq!(one.devices[0].volumes.len(), 1);
         assert_eq!(filter(&all, &Scope::Device("pc".into())).devices.len(), 0);
         assert_eq!(filter(&all, &Scope::All).devices[0].volumes.len(), 2);
-        assert_eq!(
-            heading(&Scope::Root("nas".into(), "/b".into())),
-            "/b on nas"
-        );
+        assert_eq!(heading(&Scope::Root("nas".into(), b)), "/b on nas");
+        let g = Root {
+            path: r"G:\".into(),
+            name: Some("Data (G:)".into()),
+        };
+        assert_eq!(heading(&Scope::Root("pc".into(), g)), "Data (G:) on pc");
     }
 }

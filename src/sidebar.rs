@@ -5,7 +5,7 @@
 use slint::{ModelRc, VecModel};
 
 use crate::api::Api;
-use crate::locations::{Tree, location_query};
+use crate::locations::{Root, Tree, location_query};
 use crate::prefs::{Bookmark, UserFilter};
 use crate::{MainWindow, SideItem};
 
@@ -42,8 +42,8 @@ pub enum Scope {
     #[default]
     All,
     Device(String),
-    /// A Device and one of its Index Roots (plain form).
-    Root(String, String),
+    /// A Device and one of its Index Roots.
+    Root(String, Root),
 }
 
 /// What the user picked, for the search to apply.
@@ -112,11 +112,22 @@ impl Side {
             self.scopes.push(Scope::Device(device.clone()));
             if roots.len() > 1 {
                 for r in roots {
-                    let q = location_query(device, Some(r));
+                    let q = location_query(device, Some(&r.path));
+                    let tip = if r.name.is_some() {
+                        format!("{}\n{q}", r.path)
+                    } else {
+                        q.clone()
+                    };
                     locs.push(SideItem {
                         icon: 3,
                         depth: 1,
-                        ..item(r, &q, LOCATION, self.locations.len(), location == q)
+                        ..item(
+                            r.label(),
+                            &tip,
+                            LOCATION,
+                            self.locations.len(),
+                            location == q,
+                        )
                     });
                     self.locations.push(q);
                     self.scopes.push(Scope::Root(device.clone(), r.clone()));

@@ -2,6 +2,7 @@
 //! folder list. Picking one narrows the search with `device:` and `location:`.
 
 use crate::api::SourceDevice;
+use crate::volprops;
 
 /// A Query fragment, quoted when it holds spaces or quotes (`""` escapes a quote).
 fn quoted(s: &str) -> String {
@@ -33,30 +34,58 @@ pub fn location_query(device: &str, root: Option<&str>) -> String {
     }
 }
 
+/// An Index Root in the Locations pane: its plain path (what `location:` uses) and the
+/// Agent's `volume.display_name` for it, when the root is a whole Volume that has one.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Root {
+    pub path: String,
+    pub name: Option<String>,
+}
+
+impl Root {
+    /// What the sidebar shows: the display name, else the path.
+    #[must_use]
+    pub fn label(&self) -> &str {
+        self.name.as_deref().unwrap_or(&self.path)
+    }
+}
+
 /// Device names with their Index Roots.
-pub type Tree = Vec<(String, Vec<String>)>;
+pub type Tree = Vec<(String, Vec<Root>)>;
 
 /// Devices with their Index Roots (hidden Volumes left out), sorted by name.
 pub fn location_tree(devices: &[SourceDevice]) -> Tree {
     let mut tree: Tree = devices
         .iter()
         .map(|d| {
-            let mut roots: Vec<String> = d
+            let mut roots: Vec<Root> = d
                 .volumes
                 .iter()
                 .filter(|v| !v.hidden)
                 .flat_map(|v| {
-                    if v.index_roots.is_empty() {
+                    let paths = if v.index_roots.is_empty() {
                         vec![v.mount_point.clone()]
                     } else {
                         v.index_roots.clone()
-                    }
+                    };
+                    // A display name labels the whole Volume, so only a lone root takes it.
+                    let name = (paths.len() == 1)
+                        .then(|| volprops::text(&v.properties, "volume.display_name"))
+                        .flatten()
+                        .map(str::trim)
+                        .filter(|n| !n.is_empty())
+                        .map(str::to_owned);
+                    paths
+                        .into_iter()
+                        .filter(|r| !r.is_empty())
+                        .map(move |r| Root {
+                            path: plain_root(&r),
+                            name: name.clone(),
+                        })
                 })
-                .filter(|r| !r.is_empty())
-                .map(|r| plain_root(&r))
                 .collect();
-            roots.sort();
-            roots.dedup();
+            roots.sort_by(|a, b| a.path.cmp(&b.path));
+            roots.dedup_by(|a, b| a.path == b.path);
             (d.name.clone(), roots)
         })
         .collect();
@@ -78,6 +107,44 @@ mod tests {
         assert_eq!(
             location_query("my nas", Some("/mnt/disk 1")),
             "device:\"my nas\" location:\"/mnt/disk 1\""
+        );
+    }
+
+    #[test]
+    fn display_names_label_whole_volume_roots() {
+        use crate::api::{PropValue, SourceVolume};
+        let vol = |roots: &[&str], name: Option<&str>| SourceVolume {
+            mount_point: r"G:\".into(),
+            index_roots: roots.iter().map(|r| (*r).to_owned()).collect(),
+            properties: name
+                .map(|n| ("volume.display_name".to_owned(), PropValue::Text(n.into())))
+                .into_iter()
+                .collect(),
+            ..SourceVolume::default()
+        };
+        let device = SourceDevice {
+            name: "pc".into(),
+            volumes: vec![
+                vol(&[r"\\?\G:\"], Some("Data (G:)")),
+                vol(&[r"H:\a", r"H:\b"], Some("Media (H:)")),
+                vol(&[r"I:\"], None),
+            ],
+            ..SourceDevice::default()
+        };
+        let tree = location_tree(&[device]);
+        let labels: Vec<(&str, &str)> = tree[0]
+            .1
+            .iter()
+            .map(|r| (r.path.as_str(), r.label()))
+            .collect();
+        assert_eq!(
+            labels,
+            [
+                (r"G:\", "Data (G:)"),
+                (r"H:\a", r"H:\a"),
+                (r"H:\b", r"H:\b"),
+                (r"I:\", r"I:\")
+            ]
         );
     }
 }

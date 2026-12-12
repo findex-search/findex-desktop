@@ -450,6 +450,12 @@ fn disk(total: i64, free: i64, model: &str, passed: bool) -> Properties {
     props
 }
 
+/// `props` with the Agent's `volume.display_name`.
+fn named(mut props: Properties, name: &str) -> Properties {
+    props.insert("volume.display_name".into(), PropValue::Text(name.into()));
+    props
+}
+
 fn sources_fixture() -> Sources {
     let vol =
         |id: i64, mount: &str, roots: &[&str], d: Option<Properties>, hidden: bool| SourceVolume {
@@ -481,11 +487,9 @@ fn sources_fixture() -> Sources {
                         1,
                         r"C:\",
                         &[r"\\?\C:\"],
-                        Some(disk(
-                            1_000_000_000_000,
-                            310_000_000_000,
-                            "Example NVMe 1TB",
-                            true,
+                        Some(named(
+                            disk(1_000_000_000_000, 310_000_000_000, "Example NVMe 1TB", true),
+                            "Data (C:)",
                         )),
                         false,
                     ),
