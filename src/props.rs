@@ -90,6 +90,37 @@ impl App {
         });
     }
 
+    /// "Forget this Volume" (confirmed in the dialog): removes it from the Server, then reloads
+    /// and goes back to the list.
+    pub fn forget_volume(&mut self, device: i32, volume: i32) {
+        let (Ok(d), Ok(v)) = (usize::try_from(device), usize::try_from(volume)) else {
+            return;
+        };
+        let (Some(session), Some(data)) = (&self.session, &self.sources) else {
+            return;
+        };
+        let Some((dev, vol)) = data
+            .devices
+            .get(d)
+            .and_then(|dv| Some((dv.id, dv.volumes.get(v)?.volume_id)))
+        else {
+            return;
+        };
+        self.pending.remove(&(d, v));
+        let w = &self.props_ui;
+        w.set_device_index(-1);
+        w.set_volume_index(-1);
+        w.set_loading(true);
+        let api = session.api.clone();
+        std::thread::spawn(move || {
+            let r = api
+                .forget_volume(dev, vol)
+                .and_then(|()| api.sources())
+                .map_err(|e| format!("{e:#}"));
+            post(Msg::Sources(r));
+        });
+    }
+
     /// Cancel: forget the pending changes and close.
     pub fn cancel_properties(&mut self) {
         self.pending.clear();

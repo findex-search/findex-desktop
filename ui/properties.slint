@@ -220,6 +220,7 @@ component SectionView inherits VerticalLayout {
 component VolumePage inherits VerticalLayout {
     in property <VolumeCard> volume;
     callback toggled(on: bool);
+    callback forget();
     spacing: 10px;
     HorizontalLayout {
         spacing: 12px;
@@ -289,6 +290,13 @@ component VolumePage inherits VerticalLayout {
         font-size: 11px;
         color: Theme.text-faint;
         wrap: word-wrap;
+    }
+    HorizontalLayout {
+        alignment: start;
+        Button {
+            text: "Forget this Volume…";
+            clicked => { root.forget(); }
+        }
     }
     if root.volume.sections.length > 0: VerticalLayout {
         spacing: 4px;
@@ -367,6 +375,8 @@ export component PropertiesWindow inherits Window {
     in property <bool> single;
     callback refresh();
     callback toggled(device: int, volume: int, on: bool);
+    // Forget the Volume on the open page (after the confirm).
+    callback forget(device: int, volume: int);
     callback ok();
     callback cancel();
     callback apply();
@@ -377,6 +387,8 @@ export component PropertiesWindow inherits Window {
     }
 
     property <bool> on-page: root.device-index >= 0 && root.volume-index >= 0;
+    // The "Forget this Volume" confirm is open.
+    in-out property <bool> confirming;
 
     title: root.heading + " Properties";
     preferred-width: 400px;
@@ -437,6 +449,7 @@ export component PropertiesWindow inherits Window {
                         VolumePage {
                             volume: root.devices[root.device-index].volumes[root.volume-index];
                             toggled(on) => { root.toggled(root.device-index, root.volume-index, on); }
+                            forget => { root.confirming = true; }
                         }
                     }
                     if !root.on-page: VerticalLayout {
@@ -551,6 +564,59 @@ export component PropertiesWindow inherits Window {
                         width: 72px;
                         enabled: root.dirty && !root.loading;
                         clicked => { root.apply(); }
+                    }
+                }
+            }
+        }
+    }
+    // Confirm before forgetting a Volume.
+    if root.confirming && root.on-page: Rectangle {
+        background: Theme.overlay;
+        // The backdrop swallows clicks.
+        TouchArea { }
+        Rectangle {
+            width: min(360px, root.width - 32px);
+            height: card.preferred-height;
+            border-radius: 8px;
+            background: Theme.card;
+            border-width: 1px;
+            border-color: Theme.stroke;
+            drop-shadow-blur: 28px;
+            drop-shadow-offset-y: 6px;
+            drop-shadow-color: #00000050;
+            card := VerticalLayout {
+                padding: 20px;
+                spacing: 10px;
+                Text {
+                    text: "Forget this Volume?";
+                    font-size: 16px;
+                    font-weight: 600;
+                    color: Theme.text;
+                }
+                Text {
+                    text: "“" + root.devices[root.device-index].volumes[root.volume-index].title
+                        + "” and its Entries and Volume Properties are removed from the Server. "
+                        + "If the Device still syncs this Volume, it comes back on its next sync.";
+                    font-size: 12px;
+                    color: Theme.text-dim;
+                    wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: end;
+                    Button {
+                        text: "Forget";
+                        primary: true;
+                        width: 88px;
+                        clicked => {
+                            root.confirming = false;
+                            root.forget(root.device-index, root.volume-index);
+                        }
+                    }
+                    Button {
+                        text: "Cancel";
+                        width: 88px;
+                        clicked => { root.confirming = false; }
                     }
                 }
             }

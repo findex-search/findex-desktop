@@ -342,6 +342,26 @@ impl Api {
         }
     }
 
+    /// Forgets a Volume (owner or admin): its Entries and Volume Properties leave the Server.
+    /// An Agent that still announces it brings it back on its next sync.
+    ///
+    /// # Errors
+    /// [`Unauthorized`], not allowed, or network errors.
+    pub fn forget_volume(&self, device: i64, volume: i64) -> anyhow::Result<()> {
+        let r = self
+            .agent
+            .delete(&format!("{}/api/v1/sources/{device}/{volume}", self.base))
+            .header("Authorization", &format!("Bearer {}", self.token))
+            .call()?;
+        match r.status().as_u16() {
+            204 | 200 => Ok(()),
+            401 => Err(Unauthorized.into()),
+            403 => anyhow::bail!("only the Device's owner or an admin can forget a Volume"),
+            404 => anyhow::bail!("the Server doesn't know this Volume (any more)"),
+            s => anyhow::bail!("forgetting it failed: HTTP {s}"),
+        }
+    }
+
     /// Replaces a User preference.
     ///
     /// # Errors

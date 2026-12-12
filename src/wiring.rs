@@ -141,6 +141,7 @@ fn windows(app: &App) {
     let p = &app.props_ui;
     p.on_refresh(|| with_app(App::refresh_sources));
     p.on_toggled(|d, v, on| with_app(move |a| a.toggle_volume(d, v, on)));
+    p.on_forget(|d, v| with_app(move |a| a.forget_volume(d, v)));
     p.on_ok(|| with_app(|a| a.apply_properties(true)));
     p.on_apply(|| with_app(|a| a.apply_properties(false)));
     p.on_cancel(|| with_app(App::cancel_properties));
