@@ -1,109 +1,12 @@
-//! Volume Properties for the Properties dialog: friendly labels and units for the known keys,
-//! the raw key for any other, grouped by key prefix. Key naming follows `docs/volume-properties.md`
+//! Volume Properties for the Properties dialog: human labels (see `proplabels`) and units,
+//! grouped by key prefix. Key naming follows `docs/volume-properties.md`
 //! in the planning repo (dotted groups, unit suffixes `_bytes`, `_c`, `_hours`, `_pct`, `_at` …).
 //! Unknown keys are always shown, never dropped.
 
 use std::collections::BTreeMap;
 
 use crate::api::{PropValue, Properties};
-use crate::format;
-
-/// Labels for known keys (the section heading already says "Partition", "Disk" …).
-const LABELS: &[(&str, &str)] = &[
-    ("partition.label", "Label"),
-    ("partition.letter", "Drive letter"),
-    ("partition.total_bytes", "Capacity"),
-    ("partition.free_bytes", "Free"),
-    ("partition.device", "Device"),
-    ("partition.number", "Number"),
-    ("partition.offset_bytes", "Offset"),
-    ("partition.size_bytes", "Partition size"),
-    ("partition.style", "Partition table"),
-    ("partition.type_guid", "Type GUID"),
-    ("partition.guid", "Partition GUID"),
-    ("partition.name", "Name"),
-    ("partition.mbr_type", "MBR type"),
-    ("partition.bootable", "Bootable"),
-    ("partition.service", "Service partition"),
-    ("partition.gpt_attributes", "GPT attributes"),
-    ("partition.extents_count", "Extents"),
-    ("disk.vendor", "Vendor"),
-    ("disk.model", "Model"),
-    ("disk.family", "Family"),
-    ("disk.serial", "Serial number"),
-    ("disk.wwn", "WWN"),
-    ("disk.firmware", "Firmware"),
-    ("disk.bus", "Connection"),
-    ("disk.port", "Port"),
-    ("disk.device", "Device"),
-    ("disk.number", "Disk number"),
-    ("disk.removable", "Removable"),
-    ("disk.rotational", "Rotational (HDD)"),
-    ("disk.rotation_rpm", "Rotation rate"),
-    ("disk.size_bytes", "Disk size"),
-    ("disk.logical_sector_bytes", "Logical sector"),
-    ("disk.physical_sector_bytes", "Physical sector"),
-    ("disk.trim", "TRIM"),
-    ("disk.temperature_c", "Temperature"),
-    ("disk.usb_speed_mbps", "USB speed"),
-    ("disk.form_factor", "Form factor"),
-    ("smart.passed", "SMART passed"),
-    ("smart.power_on_hours", "Power-on time"),
-    ("smart.power_cycle_count", "Power cycles"),
-    ("smart.error_log_count", "Error log entries"),
-    ("nvme.critical_warning", "Critical warning"),
-    ("nvme.temperature_c", "Temperature"),
-    ("nvme.available_spare_pct", "Available spare"),
-    ("nvme.available_spare_threshold_pct", "Spare threshold"),
-    ("nvme.percentage_used_pct", "Endurance used"),
-    ("nvme.data_read_bytes", "Data read"),
-    ("nvme.data_written_bytes", "Data written"),
-    ("nvme.host_read_commands_count", "Read commands"),
-    ("nvme.host_write_commands_count", "Write commands"),
-    ("nvme.controller_busy_minutes", "Controller busy"),
-    ("nvme.power_cycles_count", "Power cycles"),
-    ("nvme.power_on_hours", "Power-on time"),
-    ("nvme.unsafe_shutdowns_count", "Unsafe shutdowns"),
-    ("nvme.media_errors_count", "Media errors"),
-    ("nvme.error_log_entries_count", "Error log entries"),
-    ("nvme.warning_temperature_minutes", "Above warning temp."),
-    ("nvme.critical_temperature_minutes", "Above critical temp."),
-    ("fs.uuid", "UUID"),
-    ("fs.version", "Version"),
-    ("fs.serial", "Serial number"),
-    ("fs.flags", "Flags"),
-    ("fs.block_bytes", "Block size"),
-    ("fs.cluster_bytes", "Cluster size"),
-    ("fs.inodes_count", "Inodes"),
-    ("fs.inodes_free_count", "Free inodes"),
-    ("fs.max_name_length", "Longest name"),
-    ("fs.read_only", "Read-only"),
-    ("fs.case_sensitive", "Case-sensitive"),
-    ("fs.compression", "Compression"),
-    ("fs.encryption", "Encryption"),
-    ("fs.mount_options", "Mount options"),
-    ("fs.options", "FS options"),
-    ("fs.btrfs.subvolume", "Subvolume"),
-    ("fs.btrfs.subvolume_id", "Subvolume id"),
-    ("fs.btrfs.compression", "Compression"),
-    ("fs.btrfs.csum_type", "Checksum"),
-    ("fs.btrfs.node_bytes", "Node size"),
-    ("fs.btrfs.sector_bytes", "Sector size"),
-    ("fs.btrfs.generation", "Generation"),
-    ("fs.btrfs.devices_count", "Devices"),
-    ("fs.btrfs.data_profile", "Data profile"),
-    ("fs.btrfs.metadata_profile", "Metadata profile"),
-    ("fs.btrfs.system_profile", "System profile"),
-    ("fs.ntfs.version_major", "Major version"),
-    ("fs.ntfs.version_minor", "Minor version"),
-    ("fs.ntfs.mft_bytes", "MFT size"),
-    ("fs.ntfs.file_record_bytes", "File record"),
-    ("fs.ntfs.sector_bytes", "Sector size"),
-    ("fs.ext4.lifetime_written_bytes", "Written (lifetime)"),
-    ("fs.ext4.errors_count", "Errors"),
-    ("fs.ext4.first_error_at", "First error"),
-    ("fs.ext4.last_error_at", "Last error"),
-];
+use crate::{format, proplabels};
 
 /// Section headings by prefix.
 const GROUPS: &[(&str, &str)] = &[
@@ -166,31 +69,22 @@ pub fn smart_attribute(key: &str) -> Option<(u32, String, String)> {
         .chars()
         .all(|c| c.is_ascii_digit())
         .then(|| digits.parse().ok())??;
-    let name = attr[3..].trim_start_matches('_').replace('_', " ");
+    let name = proplabels::smart_name(attr[3..].trim_start_matches('_'));
     Some((id, name, field.to_owned()))
 }
 
-/// Friendly label of a known key; the key itself for any other.
+/// Human label of a key (see [`crate::proplabels`]).
 #[must_use]
 pub fn label(key: &str) -> String {
-    if let Some((_, l)) = LABELS.iter().find(|(k, _)| *k == key) {
-        return (*l).to_owned();
-    }
-    if let Some(rest) = key.strip_prefix("fs.btrfs.device.")
-        && let Some((id, counter)) = rest.split_once('.')
-    {
-        let counter = counter.trim_end_matches("_count").replace('_', " ");
-        return format!("Device {id}: {counter}");
-    }
-    key.to_owned()
+    proplabels::label(key)
 }
 
 /// The value with its unit, from the key's suffix and the value's type.
 #[must_use]
 pub fn format_value(key: &str, v: &PropValue) -> String {
     match v {
-        PropValue::Flag(b) => if *b { "yes" } else { "no" }.into(),
-        PropValue::Text(t) => t.clone(),
+        PropValue::Flag(b) => if *b { "Yes" } else { "No" }.into(),
+        PropValue::Text(t) => proplabels::text_value(key, t),
         PropValue::Time(ns) => format::date(Some(*ns)),
         PropValue::Unknown => "(unknown type)".into(),
         PropValue::Float(f) => with_unit(key, &trim_float(*f)),
@@ -311,7 +205,7 @@ pub fn sections(props: &Properties, skip: &[&str]) -> Vec<Section> {
                 "worst" => a.worst = text,
                 "threshold" => a.threshold = text,
                 "raw" => a.raw = text,
-                "failed" => a.failed = !matches!(text.as_str(), "" | "no" | "never" | "-"),
+                "failed" => a.failed = !matches!(text.as_str(), "" | "No" | "no" | "never" | "-"),
                 _ => {
                     groups
                         .entry("smart".into())
@@ -414,7 +308,7 @@ mod tests {
     #[test]
     fn labels_units_and_unknown_keys() {
         assert_eq!(label("disk.temperature_c"), "Temperature");
-        assert_eq!(label("x.example.thing"), "x.example.thing");
+        assert_eq!(label("x.example.thing"), "Example thing");
         assert_eq!(
             label("fs.btrfs.device.1.write_errors_count"),
             "Device 1: write errors"
@@ -459,7 +353,7 @@ mod tests {
             s[1].rows,
             [Row {
                 label: "SMART passed".into(),
-                value: "yes".into(),
+                value: "Yes".into(),
                 raw: "smart.passed=true".into(),
             }]
         );
@@ -467,7 +361,7 @@ mod tests {
             s[1].attrs,
             [Attr {
                 id: 5,
-                name: "reallocated sector ct".into(),
+                name: "Reallocated Sectors Count".into(),
                 value: "100".into(),
                 raw: "0".into(),
                 raw_lines: "smart.005_reallocated_sector_ct.normalized=100\n\
@@ -476,7 +370,7 @@ mod tests {
                 ..Attr::default()
             }]
         );
-        assert_eq!(s[2].rows[0].label, "x.example.thing");
+        assert_eq!(s[2].rows[0].label, "Example thing");
     }
 
     #[test]

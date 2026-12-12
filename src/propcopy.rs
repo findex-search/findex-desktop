@@ -138,7 +138,7 @@ mod tests {
             title: "SMART".into(),
             rows: ModelRc::new(VecModel::from(vec![kv(
                 "SMART passed",
-                "yes",
+                "Yes",
                 "smart.passed=true",
             )])),
             attrs: ModelRc::new(VecModel::from(vec![attr])),
@@ -186,7 +186,7 @@ mod tests {
         assert_eq!(
             t(1, "all", ATTRS, 0).as_deref(),
             Some(
-                "SMART passed: yes\n\nID\tAttribute\tValue\tWorst\tThreshold\tRaw\n\
+                "SMART passed: Yes\n\nID\tAttribute\tValue\tWorst\tThreshold\tRaw\n\
                  5\treallocated sector ct\t100\t100\t10\t0"
             )
         );
