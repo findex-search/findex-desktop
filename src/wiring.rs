@@ -135,6 +135,7 @@ fn sidebar(app: &App) {
     side.on_new_filter(|| with_app(|a| a.new_dialog(Dialog::NewFilter)));
     side.on_new_bookmark(|| with_app(|a| a.new_dialog(Dialog::NewBookmark)));
     side.on_properties(|index| with_app(move |a| a.show_properties(index)));
+    side.on_copy_properties(|index, raw| with_app(move |a| a.copy_location(index, raw)));
 }
 
 fn windows(app: &App) {

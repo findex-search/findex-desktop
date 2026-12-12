@@ -23,6 +23,8 @@ export global SideActions {
     callback new-bookmark();
     // "Properties" on a Location: the Sources behind it.
     callback properties(index: int);
+    // "Copy properties" (`raw` false: labelled, by tab) or "Copy raw properties" on a Location.
+    callback copy-properties(index: int, raw: bool);
 }
 
 component SideIcon inherits Path {
@@ -209,6 +211,14 @@ export component Sidebar inherits Rectangle {
             MenuItem {
                 title: "Properties";
                 activated => { SideActions.properties(root.menu-index); }
+            }
+            MenuItem {
+                title: "Copy properties";
+                activated => { SideActions.copy-properties(root.menu-index, false); }
+            }
+            MenuItem {
+                title: "Copy raw properties";
+                activated => { SideActions.copy-properties(root.menu-index, true); }
             }
         }
     }

@@ -52,7 +52,7 @@ unwrap_used = "warn"
 
 [workspace.lints.rust]
 # "deny", not "forbid": the code Slint generates from ui/*.slint opts out locally (vtables).
-# Our own code has no `unsafe` and no `allow(unsafe_code)`.
+# Our own code's only `unsafe` is the Windows `set_var` in src/menus.rs (with a SAFETY comment).
 unsafe_code = "deny"
 
 [profile.dev]

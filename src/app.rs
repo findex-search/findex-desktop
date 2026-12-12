@@ -29,6 +29,8 @@ pub enum Msg {
     Prefs(Vec<Bookmark>, Vec<UserFilter>),
     PrefsError(String),
     Sources(Result<Sources, String>),
+    /// The Sources for "Copy (raw) properties" on a Location.
+    CopyLocation(crate::sidebar::Scope, bool, Result<Sources, String>),
 }
 
 thread_local! {
@@ -213,6 +215,7 @@ impl App {
                 }
             }
             Msg::Sources(r) => self.sources_loaded(r),
+            Msg::CopyLocation(scope, raw, r) => self.location_copied(&scope, raw, r),
         }
     }
 

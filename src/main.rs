@@ -28,6 +28,7 @@ mod format;
 mod help;
 mod hits;
 mod locations;
+mod menus;
 mod pathfmt;
 mod pathfmt_ui;
 mod prefs;
@@ -45,6 +46,7 @@ mod wiring;
 mod worker;
 
 fn main() -> anyhow::Result<()> {
+    menus::themed();
     let path = config::Config::path();
     let mut config = config::Config::load(&path);
     let args: Vec<String> = std::env::args().collect();
