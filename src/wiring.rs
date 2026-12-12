@@ -145,6 +145,14 @@ fn windows(app: &App) {
     p.on_ok(|| with_app(|a| a.apply_properties(true)));
     p.on_apply(|| with_app(|a| a.apply_properties(false)));
     p.on_cancel(|| with_app(App::cancel_properties));
+    let logic = p.global::<crate::PropsLogic>();
+    logic.on_copy(|kind, table, row| with_app(move |a| a.copy_property(&kind, table, row)));
+    logic.on_wrap_tabs(|items, width| {
+        let items: Vec<crate::TabItem> = slint::Model::iter(&items).collect();
+        slint::ModelRc::new(slint::VecModel::from(crate::sources::tab_rows(
+            &items, width,
+        )))
+    });
     p.window().on_close_requested(|| {
         with_app(App::cancel_properties);
         slint::CloseRequestResponse::HideWindow

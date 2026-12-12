@@ -78,6 +78,19 @@ fn kv(key: &str, value: impl Into<String>) -> Kv {
     Kv {
         key: key.into(),
         value: value.into().into(),
+        raw: "".into(),
+    }
+}
+
+/// A row with the raw `key=value` of the property it shows.
+fn kv_raw(key: &str, value: impl Into<String>, p: &crate::api::Properties, prop: &str) -> Kv {
+    Kv {
+        raw: p
+            .get(prop)
+            .map(|v| volprops::raw_line(prop, v))
+            .unwrap_or_default()
+            .into(),
+        ..kv(key, value)
     }
 }
 
@@ -177,28 +190,34 @@ fn volume_card(
         general.push(kv("Media", m));
     }
     let fs = v.filesystem.clone().unwrap_or_else(|| "–".into());
-    general.push(kv(
+    general.push(kv_raw(
         "File system",
         match volprops::text(p, "fs.version") {
             Some(ver) => format!("{fs} ({ver})"),
             None => fs,
         },
+        p,
+        "fs.version",
     ));
     let failing = volprops::flag(p, "smart.passed") == Some(false);
     if let Some(passed) = volprops::flag(p, "smart.passed") {
-        general.push(kv(
+        general.push(kv_raw(
             "Status",
             if passed {
                 "Healthy (SMART passed)"
             } else {
                 "Failing (SMART)"
             },
+            p,
+            "smart.passed",
         ));
     }
     if let Some(t) = volprops::num(p, "disk.temperature_c") {
-        general.push(kv(
+        general.push(kv_raw(
             "Temperature",
             volprops::format_value("disk.temperature_c", &crate::api::PropValue::Float(t)),
+            p,
+            "disk.temperature_c",
         ));
     }
     general.extend([
@@ -249,7 +268,15 @@ fn volume_card(
         .into();
     }
     let tabs = tabs(p);
-    card.tab_rows = ModelRc::new(VecModel::from(tab_rows(&tabs)));
+    let items: Vec<TabItem> = std::iter::once("General".into())
+        .chain(tabs.iter().map(|t| t.title.clone()))
+        .enumerate()
+        .map(|(i, title)| TabItem {
+            title,
+            index: i32::try_from(i).unwrap_or(i32::MAX),
+        })
+        .collect();
+    card.tab_items = ModelRc::new(VecModel::from(items));
     card.tabs = ModelRc::new(VecModel::from(tabs));
     card.failing = failing;
     if card.summary.is_empty() {
@@ -365,7 +392,11 @@ fn tabs(p: &crate::api::Properties) -> Vec<PropTab> {
             rows: ModelRc::new(VecModel::from(
                 s.rows
                     .into_iter()
-                    .map(|(k, v)| kv(&k, v))
+                    .map(|r| Kv {
+                        key: r.label.into(),
+                        value: r.value.into(),
+                        raw: r.raw.into(),
+                    })
                     .collect::<Vec<_>>(),
             )),
             attrs: ModelRc::new(VecModel::from(
@@ -379,6 +410,7 @@ fn tabs(p: &crate::api::Properties) -> Vec<PropTab> {
                         threshold: a.threshold.into(),
                         raw: a.raw.into(),
                         failed: a.failed,
+                        raw_lines: a.raw_lines.into(),
                     })
                     .collect::<Vec<_>>(),
             )),
@@ -386,32 +418,27 @@ fn tabs(p: &crate::api::Properties) -> Vec<PropTab> {
         .collect()
 }
 
-/// Rough width of a tab at the dialog's 12px font (pixels).
-fn tab_width(title: &str) -> usize {
-    title.chars().count() * 7 + 22
+/// Width of a tab at the dialog's 12px font (pixels), on the generous side: the label (the
+/// selected one is bold) plus the button's padding and the gap to the next tab.
+fn tab_width(title: &str) -> f32 {
+    let chars = u16::try_from(title.chars().count()).unwrap_or(u16::MAX);
+    f32::from(chars) * 7.5 + 28.0
 }
 
-/// Room for tabs in one row at the default dialog width (480px less the margins).
-const TAB_ROW_WIDTH: usize = 440;
-
-/// "General" and the section tabs, packed into rows like Windows' multi-row tabs.
-fn tab_rows(tabs: &[PropTab]) -> Vec<TabRow> {
-    let titles =
-        std::iter::once("General".to_owned()).chain(tabs.iter().map(|t| t.title.to_string()));
+/// The tabs packed into rows that fit `width` (pixels), like Windows' multi-row tabs. A tab
+/// wider than a whole row gets a row of its own.
+pub fn tab_rows(items: &[TabItem], width: f32) -> Vec<TabRow> {
     let mut rows: Vec<Vec<TabItem>> = vec![Vec::new()];
-    let mut used = 0;
-    for (i, title) in titles.enumerate() {
-        let w = tab_width(&title);
-        if used + w > TAB_ROW_WIDTH && rows.last().is_some_and(|r| !r.is_empty()) {
+    let mut used = 0.0;
+    for t in items {
+        let w = tab_width(&t.title);
+        if used + w > width && rows.last().is_some_and(|r| !r.is_empty()) {
             rows.push(Vec::new());
-            used = 0;
+            used = 0.0;
         }
         used += w;
         if let Some(r) = rows.last_mut() {
-            r.push(TabItem {
-                title: title.into(),
-                index: i32::try_from(i).unwrap_or(i32::MAX),
-            });
+            r.push(t.clone());
         }
     }
     rows.into_iter()
@@ -481,24 +508,19 @@ mod tests {
         );
         let titles: Vec<String> = v.tabs.iter().map(|s| s.title.to_string()).collect();
         assert_eq!(titles, ["Partition", "Disk", "SMART"]);
-        let rows: Vec<Vec<(String, i32)>> = v
-            .tab_rows
+        let items: Vec<(String, i32)> = v
+            .tab_items
             .iter()
-            .map(|r| {
-                r.tabs
-                    .iter()
-                    .map(|t| (t.title.to_string(), t.index))
-                    .collect()
-            })
+            .map(|t| (t.title.to_string(), t.index))
             .collect();
         assert_eq!(
-            rows,
-            [[
+            items,
+            [
                 ("General".to_owned(), 0),
                 ("Partition".to_owned(), 1),
                 ("Disk".to_owned(), 2),
                 ("SMART".to_owned(), 3)
-            ]]
+            ]
         );
         assert_eq!(v.used_bytes, "750 bytes");
         assert_eq!(v.title, "/a");
@@ -527,11 +549,12 @@ mod tests {
 
     #[test]
     fn many_tabs_wrap_into_rows() {
-        let tab = |t: &str| PropTab {
+        let tab = |(i, t): (usize, &str)| TabItem {
             title: t.into(),
-            ..PropTab::default()
+            index: i32::try_from(i).unwrap_or_default(),
         };
-        let tabs: Vec<PropTab> = [
+        let tabs: Vec<TabItem> = [
+            "General",
             "Partition",
             "Disk",
             "SMART",
@@ -541,11 +564,20 @@ mod tests {
             "Custom",
         ]
         .into_iter()
+        .enumerate()
         .map(tab)
         .collect();
-        let rows = tab_rows(&tabs);
-        assert_eq!(rows.len(), 2);
-        let count: usize = rows.iter().map(|r| r.tabs.row_count()).sum();
-        assert_eq!(count, 8);
+        let count = |rows: &[TabRow]| rows.iter().map(|r| r.tabs.row_count()).sum::<usize>();
+        let wide = tab_rows(&tabs, 440.0);
+        assert_eq!(wide.len(), 2);
+        assert_eq!(count(&wide), 8);
+        // Narrower: more rows, none wider than the room, nothing lost.
+        let narrow = tab_rows(&tabs, 300.0);
+        assert!(narrow.len() > 2);
+        assert_eq!(count(&narrow), 8);
+        for r in &narrow {
+            let w: f32 = r.tabs.iter().map(|t| tab_width(&t.title)).sum();
+            assert!(w <= 300.0 || r.tabs.row_count() == 1);
+        }
     }
 }

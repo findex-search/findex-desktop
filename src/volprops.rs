@@ -210,6 +210,19 @@ pub fn format_value(key: &str, v: &PropValue) -> String {
     }
 }
 
+/// The property as the Agent reported it, `key=value` (no units, no formatting).
+#[must_use]
+pub fn raw_line(key: &str, v: &PropValue) -> String {
+    let value = match v {
+        PropValue::Flag(b) => b.to_string(),
+        PropValue::Text(t) => t.clone(),
+        PropValue::Int(i) | PropValue::Time(i) => i.to_string(),
+        PropValue::Float(f) => f.to_string(),
+        PropValue::Unknown => String::new(),
+    };
+    format!("{key}={value}")
+}
+
 /// `40.9`, `41` (no trailing `.0`).
 fn trim_float(f: f64) -> String {
     let s = format!("{f:.2}");
@@ -242,13 +255,33 @@ pub struct Attr {
     pub raw: String,
     /// `failed` is set and not "no"/"never".
     pub failed: bool,
+    /// Its properties as reported, one `key=value` per line.
+    pub raw_lines: String,
 }
 
-/// One section of rows (label, value), plus the SMART attribute table in the SMART section.
+/// One row of a section: the label, the shown value and the raw `key=value`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Row {
+    pub label: String,
+    pub value: String,
+    pub raw: String,
+}
+
+impl Row {
+    fn new(key: &str, v: &PropValue) -> Self {
+        Self {
+            label: label(key),
+            value: format_value(key, v),
+            raw: raw_line(key, v),
+        }
+    }
+}
+
+/// One section of rows, plus the SMART attribute table in the SMART section.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Section {
     pub title: String,
-    pub rows: Vec<(String, String)>,
+    pub rows: Vec<Row>,
     pub attrs: Vec<Attr>,
 }
 
@@ -256,7 +289,7 @@ pub struct Section {
 /// section's attribute table. A single key under an unknown prefix goes to "Other".
 #[must_use]
 pub fn sections(props: &Properties, skip: &[&str]) -> Vec<Section> {
-    let mut groups: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
+    let mut groups: BTreeMap<String, Vec<Row>> = BTreeMap::new();
     let mut attrs: BTreeMap<u32, Attr> = BTreeMap::new();
     for (key, v) in props {
         if skip.contains(&key.as_str()) {
@@ -269,6 +302,10 @@ pub fn sections(props: &Properties, skip: &[&str]) -> Vec<Section> {
                 ..Attr::default()
             });
             let text = format_value(key, v);
+            if !a.raw_lines.is_empty() {
+                a.raw_lines.push('\n');
+            }
+            a.raw_lines.push_str(&raw_line(key, v));
             match field.as_str() {
                 "normalized" | "value" => a.value = text,
                 "worst" => a.worst = text,
@@ -279,7 +316,7 @@ pub fn sections(props: &Properties, skip: &[&str]) -> Vec<Section> {
                     groups
                         .entry("smart".into())
                         .or_default()
-                        .push((label(key), text));
+                        .push(Row::new(key, v));
                 }
             }
             continue;
@@ -287,7 +324,7 @@ pub fn sections(props: &Properties, skip: &[&str]) -> Vec<Section> {
         groups
             .entry(group_of(key))
             .or_default()
-            .push((label(key), format_value(key, v)));
+            .push(Row::new(key, v));
     }
     // Lone keys under unknown prefixes share one "Other" section.
     let lone: Vec<String> = groups
@@ -310,7 +347,7 @@ pub fn sections(props: &Properties, skip: &[&str]) -> Vec<Section> {
         Some(i) => i,
         None => GROUPS.len() - 1,
     };
-    let mut out: Vec<(String, Vec<(String, String)>)> = groups
+    let mut out: Vec<(String, Vec<Row>)> = groups
         .into_iter()
         .filter(|(g, r)| !r.is_empty() || (g == "smart" && !attrs.is_empty()))
         .collect();
@@ -418,7 +455,14 @@ mod tests {
         let s = sections(&p, &["partition.total_bytes"]);
         let titles: Vec<&str> = s.iter().map(|g| g.title.as_str()).collect();
         assert_eq!(titles, ["Disk", "SMART", "Custom"]);
-        assert_eq!(s[1].rows, [("SMART passed".to_owned(), "yes".to_owned())]);
+        assert_eq!(
+            s[1].rows,
+            [Row {
+                label: "SMART passed".into(),
+                value: "yes".into(),
+                raw: "smart.passed=true".into(),
+            }]
+        );
         assert_eq!(
             s[1].attrs,
             [Attr {
@@ -426,10 +470,13 @@ mod tests {
                 name: "reallocated sector ct".into(),
                 value: "100".into(),
                 raw: "0".into(),
+                raw_lines: "smart.005_reallocated_sector_ct.normalized=100\n\
+                            smart.005_reallocated_sector_ct.raw=0"
+                    .into(),
                 ..Attr::default()
             }]
         );
-        assert_eq!(s[2].rows[0].0, "x.example.thing");
+        assert_eq!(s[2].rows[0].label, "x.example.thing");
     }
 
     #[test]
@@ -443,7 +490,7 @@ mod tests {
         let s = sections(&p, &[]);
         let titles: Vec<&str> = s.iter().map(|g| g.title.as_str()).collect();
         assert_eq!(titles, ["Volume", "Zfs pool", "Other"]);
-        assert_eq!(s[2].rows, [("foo.bar".to_owned(), "1".to_owned())]);
+        assert_eq!(s[2].rows[0].raw, "foo.bar=1");
         assert_eq!(group_title("fs.ntfs"), "NTFS");
     }
 }

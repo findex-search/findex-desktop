@@ -31,6 +31,7 @@ mod locations;
 mod pathfmt;
 mod pathfmt_ui;
 mod prefs;
+mod propcopy;
 mod props;
 mod session;
 #[cfg(feature = "shots")]

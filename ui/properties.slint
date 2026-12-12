@@ -9,6 +9,8 @@ import { Theme, CapacityBar, SideChevron } from "theme.slint";
 export struct Kv {
     key: string,
     value: string,
+    // The property as reported (`smart.passed=true`); empty when the row isn't one property.
+    raw: string,
 }
 
 // One SMART attribute row.
@@ -20,6 +22,8 @@ export struct SmartAttr {
     threshold: string,
     raw: string,
     failed: bool,
+    // Its properties as reported, one `key=value` per line.
+    raw-lines: string,
 }
 
 // One tab of Volume Properties ("Disk"); `attrs` only on SMART.
@@ -40,6 +44,17 @@ export struct TabRow {
     tabs: [TabItem],
 }
 
+export global PropsLogic {
+    // Copy from the open Volume page. `kind`: "line" ("Key: Value"), "value", "raw"
+    // (`key=value`) or "all" (the open tab); `table`: 0 General, 1 a tab's rows, 2 SMART.
+    callback copy(kind: string, table: int, row: int);
+    // The tabs packed into rows that fit `width`.
+    pure callback wrap-tabs(items: [TabItem], width: length) -> [TabRow];
+    // The clicked row, which Ctrl+C copies (-1: none).
+    in-out property <int> sel-table: -1;
+    in-out property <int> sel-row: -1;
+}
+
 export struct VolumeCard {
     title: string,
     roots: string,
@@ -55,7 +70,8 @@ export struct VolumeCard {
     // "289 GB free of 931 GB" (or the item count).
     summary: string,
     tabs: [PropTab],
-    tab-rows: [TabRow],
+    // "General" and the tabs, for the tab bar.
+    tab-items: [TabItem],
     // SMART says the disk is failing.
     failing: bool,
     in-search: bool,
@@ -128,6 +144,58 @@ component Ring inherits Rectangle {
         fill: transparent;
         commands: "M 50 10 A 40 40 0 " + (root.u > 0.5 ? "1" : "0") + " 1 " + root.ex + " " + root.ey;
     }
+}
+
+// A row that can be copied: a click selects it (Ctrl+C copies it), a right-click opens the
+// copy menu. The content goes inside.
+component CopyRow inherits Rectangle {
+    in property <int> table;
+    in property <int> index;
+    in property <bool> has-raw;
+    in property <bool> stripe;
+    property <bool> selected: PropsLogic.sel-table == root.table && PropsLogic.sel-row == root.index;
+    border-radius: 3px;
+    background: root.selected ? Theme.selected : root.stripe ? Theme.hover : transparent;
+    touch := TouchArea {
+        clicked => {
+            PropsLogic.sel-table = root.table;
+            PropsLogic.sel-row = root.index;
+        }
+        pointer-event(e) => {
+            if e.button == PointerEventButton.right && e.kind == PointerEventKind.up {
+                PropsLogic.sel-table = root.table;
+                PropsLogic.sel-row = root.index;
+                menu.show({ x: self.mouse-x, y: self.mouse-y });
+            }
+        }
+    }
+    menu := ContextMenuArea {
+        x: 0;
+        y: 0;
+        width: 0;
+        height: 0;
+        Menu {
+            MenuItem {
+                title: "Copy";
+                activated => { PropsLogic.copy("line", root.table, root.index); }
+            }
+            MenuItem {
+                title: "Copy value";
+                activated => { PropsLogic.copy("value", root.table, root.index); }
+            }
+            MenuItem {
+                title: "Copy raw";
+                enabled: root.has-raw;
+                activated => { PropsLogic.copy("raw", root.table, root.index); }
+            }
+            MenuSeparator { }
+            MenuItem {
+                title: "Copy all";
+                activated => { PropsLogic.copy("all", root.table, root.index); }
+            }
+        }
+    }
+    @children
 }
 
 component KvRow inherits HorizontalLayout {
@@ -246,9 +314,11 @@ component TabBar inherits VerticalLayout {
 // A key/value table with zebra rows.
 component KvTable inherits VerticalLayout {
     in property <[Kv]> rows;
-    for r[i] in root.rows: Rectangle {
-        background: Math.mod(i, 2) == 1 ? Theme.hover : transparent;
-        border-radius: 3px;
+    for r[i] in root.rows: CopyRow {
+        table: 1;
+        index: i;
+        has-raw: r.raw != "";
+        stripe: Math.mod(i, 2) == 1;
         HorizontalLayout {
             padding: 5px;
             padding-left: 8px;
@@ -296,9 +366,11 @@ component SmartTable inherits VerticalLayout {
         Cell { width: 76px; text: "Raw"; color: Theme.text-dim; font-weight: 600; horizontal-alignment: right; }
     }
     Divider { }
-    for a[i] in root.attrs: Rectangle {
-        background: Math.mod(i, 2) == 1 ? Theme.hover : transparent;
-        border-radius: 3px;
+    for a[i] in root.attrs: CopyRow {
+        table: 2;
+        index: i;
+        has-raw: a.raw-lines != "";
+        stripe: Math.mod(i, 2) == 1;
         HorizontalLayout {
             padding: 5px;
             padding-left: 8px;
@@ -317,9 +389,11 @@ component SmartTable inherits VerticalLayout {
 // The General tab: name, overview rows, space with the ring beside it, "In search", Forget.
 component GeneralTab inherits VerticalLayout {
     in property <VolumeCard> volume;
+    // Too narrow for the checkbox and Forget in one line.
+    in property <bool> narrow;
     callback toggled(on: bool);
     callback forget();
-    spacing: 7px;
+    spacing: 5px;
     HorizontalLayout {
         spacing: 12px;
         DriveIcon { y: (parent.height - self.height) / 2; }
@@ -344,11 +418,19 @@ component GeneralTab inherits VerticalLayout {
     }
     Divider { }
     VerticalLayout {
-        spacing: 3px;
-        for g in root.volume.general: KvRow {
-            key: g.key;
-            value: g.value;
-            value-color: g.key == "Status" && root.volume.failing ? Theme.danger : Theme.text;
+        for g[i] in root.volume.general: CopyRow {
+            table: 0;
+            index: i;
+            has-raw: g.raw != "";
+            KvRow {
+                padding-top: 1px;
+                padding-bottom: 1px;
+                padding-left: 4px;
+                padding-right: 4px;
+                key: g.key;
+                value: g.value;
+                value-color: g.key == "Status" && root.volume.failing ? Theme.danger : Theme.text;
+            }
         }
     }
     Divider { }
@@ -357,7 +439,7 @@ component GeneralTab inherits VerticalLayout {
         VerticalLayout {
             horizontal-stretch: 1;
             alignment: center;
-            spacing: 6px;
+            spacing: 4px;
             SpaceRow { key: "Used space:"; swatch: root.volume.used >= 0.9 ? Theme.danger : Theme.bar-fill; bytes: root.volume.used-bytes; size: root.volume.used-size; }
             SpaceRow { key: "Free space:"; swatch: Theme.bar-track; bytes: root.volume.free-bytes; size: root.volume.free-size; }
             Divider { }
@@ -377,7 +459,8 @@ component GeneralTab inherits VerticalLayout {
         wrap: word-wrap;
     }
     Divider { }
-    HorizontalLayout {
+    // The checkbox and Forget side by side, or stacked in a narrow dialog.
+    if !root.narrow: HorizontalLayout {
         spacing: 8px;
         CheckBox {
             horizontal-stretch: 1;
@@ -385,6 +468,18 @@ component GeneralTab inherits VerticalLayout {
             checked: root.volume.in-search;
             toggled => { root.toggled(self.checked); }
         }
+        Button {
+            text: "Forget this Volume…";
+            clicked => { root.forget(); }
+        }
+    }
+    if root.narrow: CheckBox {
+        text: "Include in everyone's search";
+        checked: root.volume.in-search;
+        toggled => { root.toggled(self.checked); }
+    }
+    if root.narrow: HorizontalLayout {
+        alignment: start;
         Button {
             text: "Forget this Volume…";
             clicked => { root.forget(); }
@@ -406,11 +501,16 @@ component VolumePage inherits VerticalLayout {
     callback forget();
     // A tab index from an earlier Volume falls back to General.
     property <int> shown: root.tab > 0 && root.tab <= root.volume.tabs.length ? root.tab : 0;
-    TabBar {
-        padding-left: 12px;
-        padding-right: 12px;
-        rows: root.volume.tab-rows;
-        current <=> root.tab;
+    // The tab bar wraps at the width it gets, so it never widens the dialog.
+    Rectangle {
+        min-width: 0;
+        height: bar.preferred-height;
+        bar := TabBar {
+            x: 12px;
+            width: parent.width - 24px;
+            rows: PropsLogic.wrap-tabs(root.volume.tab-items, self.width);
+            current <=> root.tab;
+        }
     }
     sv := ScrollView {
         vertical-stretch: 1;
@@ -418,10 +518,12 @@ component VolumePage inherits VerticalLayout {
         VerticalLayout {
             width: sv.visible-width;
             padding: 16px;
-            padding-top: 12px;
+            padding-top: 8px;
+            padding-bottom: 8px;
             alignment: start;
             if root.shown == 0: GeneralTab {
                 volume: root.volume;
+                narrow: sv.visible-width < 420px;
                 toggled(on) => { root.toggled(on); }
                 forget => { root.forget(); }
             }
@@ -555,8 +657,18 @@ export component PropertiesWindow inherits Window {
     background: Theme.window;
     default-font-size: 14px;
 
-    FocusScope {
+    // A clicked row takes the keyboard so Ctrl+C copies it; another tab or Volume clears it.
+    property <int> sel: PropsLogic.sel-table * 100000 + PropsLogic.sel-row;
+    changed sel => { if PropsLogic.sel-row >= 0 { keys.focus(); } }
+    changed tab => { PropsLogic.sel-row = -1; }
+    changed volume-index => { PropsLogic.sel-row = -1; }
+
+    keys := FocusScope {
         key-pressed(e) => {
+            if e.modifiers.control && (e.text == "c" || e.text == "C") && PropsLogic.sel-row >= 0 && root.on-page {
+                PropsLogic.copy("line", PropsLogic.sel-table, PropsLogic.sel-row);
+                return accept;
+            }
             if e.text == Key.Escape { root.cancel(); return accept; }
             if e.text == Key.F5 { root.refresh(); return accept; }
             reject

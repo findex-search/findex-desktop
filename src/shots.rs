@@ -172,6 +172,22 @@ pub fn run(dir: &Path) -> anyhow::Result<()> {
             560,
             &dir.join(format!("props-volume-{tag}.png")),
         )?;
+        // Right-click a row (Temperature): the copy menu.
+        click(&props, 200.0, 246.0, PointerEventButton::Right);
+        snap(
+            &props,
+            480,
+            560,
+            &dir.join(format!("props-copy-menu-{tag}.png")),
+        )?;
+        click(&props, 240.0, 20.0, PointerEventButton::Left);
+        // The narrowest dialog: the tabs wrap into more rows, none cut off.
+        snap(
+            &props,
+            340,
+            560,
+            &dir.join(format!("props-volume-narrow-{tag}.png")),
+        )?;
         // Each property tab of the same Volume (indexes as in its tab bar).
         for (tab, name) in [(1, "partition"), (2, "disk"), (3, "smart"), (4, "nvme")] {
             with_app(move |a| a.props_ui.set_tab(tab));
